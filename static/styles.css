@@ -3372,12 +3372,46 @@ main {
                 border-color: transparent;
                 background: transparent;
             }
-
-            .chat-options > summary,
-            > .history-button {
-                box-shadow: inset 1px 0 color-mix(in srgb, var(--color-border) 72%, transparent);
-            }
         }
+
+        form#message-form > textarea#message {
+            min-height: 56px;
+            padding: 17px 112px 17px 16px;
+        }
+
+        form#message-form:has(> #queue-button:not([hidden])) > textarea#message {
+            padding-right: calc(112px + 2.75rem + 6px);
+        }
+
+        form#message-form > #send-button,
+        form#message-form > #attach-button,
+        form#message-form > #queue-button {
+            width: 2.75rem;
+            height: 2.75rem;
+        }
+
+        form#message-form > #send-button {
+            right: 12px;
+        }
+
+        form#message-form > #attach-button {
+            right: calc(12px + 2.75rem + 6px);
+        }
+
+        form#message-form > #queue-button {
+            right: calc(12px + 2.75rem + 6px + 2.75rem + 6px);
+        }
+
+        .shell-viewport:not(:has(> .chat > #image-previews:not([hidden]))) > form#message-form:has(> textarea#message:placeholder-shown) > #send-button:not(:disabled),
+        .shell-viewport:not(:has(> .chat > #image-previews:not([hidden]))) > form#message-form:has(> textarea#message:placeholder-shown) > #send-button:not(:disabled):hover {
+            background: color-mix(in srgb, var(--color-accent) 45%, var(--color-surface));
+            color: var(--color-text);
+        }
+    }
+
+    html:not([data-keyboard-open]) main.app-main:has(.chat-controls) {
+        background: linear-gradient(var(--color-surface-muted) 0 0)
+            bottom / 100% env(safe-area-inset-bottom) no-repeat;
     }
 }
 
