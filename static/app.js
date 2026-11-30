@@ -1236,7 +1236,7 @@ function closeModelOptions() {
     });
 }
 
-function togglePanel(panelID, panelButton) {
+function togglePanel(panelID, panelButton, restoreFocus = true) {
     const selectedPanel = document.getElementById(panelID);
     if (!selectedPanel) {
         return;
@@ -1262,7 +1262,7 @@ function togglePanel(panelID, panelButton) {
             ? selectedPanel
             : selectedPanel.querySelector('[data-panel-initial-focus]');
         focusTarget?.focus();
-    } else {
+    } else if (restoreFocus) {
         panelButton?.focus();
     }
     syncPanelSendButton();
@@ -2427,7 +2427,7 @@ document.addEventListener('click', (event) => {
         if (openPanel) {
             event.preventDefault();
             const openPanelButton = document.querySelector(`[data-panel-target="${CSS.escape(openPanel.id)}"]`);
-            togglePanel(openPanel.id, openPanelButton);
+            togglePanel(openPanel.id, openPanelButton, false);
             const chatOptions = modelSummary.closest('.chat-options');
             if (chatOptions) {
                 chatOptions.open = true;
@@ -2438,7 +2438,7 @@ document.addEventListener('click', (event) => {
 
     const panelButton = event.target.closest('[data-panel-target]');
     if (panelButton) {
-        togglePanel(panelButton.dataset.panelTarget, panelButton);
+        togglePanel(panelButton.dataset.panelTarget, panelButton, event.detail === 0);
     }
 
     const editButton = event.target.closest('.history-edit');
