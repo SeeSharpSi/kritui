@@ -3782,53 +3782,27 @@ main {
     }
 }
 
-@keyframes braille-spinner {
-    0% {
-        content: "⠋";
-    }
-
-    10% {
-        content: "⠙";
-    }
-
-    20% {
-        content: "⠹";
-    }
-
-    30% {
-        content: "⠸";
-    }
-
-    40% {
-        content: "⠼";
-    }
-
-    50% {
-        content: "⠴";
-    }
-
-    60% {
-        content: "⠦";
-    }
-
-    70% {
-        content: "⠧";
-    }
-
-    80% {
-        content: "⠇";
-    }
-
-    90% {
-        content: "⠏";
-    }
+.thinking-indicator .braille-spinner {
+    margin-right: .4em;
 }
 
 .braille-spinner::before {
-    content: "⠋";
+    content: "";
     display: inline-block;
-    width: 1.1em;
-    animation: braille-spinner 820ms steps(1, end) infinite;
+    width: .22em;
+    height: .22em;
+    border-radius: 0;
+    background-color: currentColor;
+    box-shadow:
+        0 0.4em 0 currentColor,
+        0 0.8em 0 transparent,
+        0 1.2em 0 transparent,
+        0.4em 0 0 currentColor,
+        0.4em 0.4em 0 transparent,
+        0.4em 0.8em 0 transparent,
+        0.4em 1.2em 0 transparent;
+    transform: translate(-0.2em, -0.6em);
+    animation: request-overlay-square-spinner 820ms steps(1, end) infinite;
 }
 
 @keyframes request-overlay-square-spinner {
@@ -3980,23 +3954,8 @@ body:has(#chat-title-request.htmx-request) #history-entries .history-entry.curre
 
 .request-overlay .braille-spinner::before,
 .chat-empty-completion .braille-spinner::before {
-    content: "";
     display: block;
     font-size: 4rem;
-    width: 0.22em;
-    height: 0.22em;
-    border-radius: 0;
-    background-color: currentColor;
-    box-shadow:
-        0 0.4em 0 currentColor,
-        0 0.8em 0 transparent,
-        0 1.2em 0 transparent,
-        0.4em 0 0 currentColor,
-        0.4em 0.4em 0 transparent,
-        0.4em 0.8em 0 transparent,
-        0.4em 1.2em 0 transparent;
-    transform: translate(-0.2em, -0.6em);
-    animation: request-overlay-square-spinner 820ms steps(1, end) infinite;
 }
 
 .request-overlay.htmx-indicator.htmx-request {
