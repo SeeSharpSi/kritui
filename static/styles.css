@@ -3783,7 +3783,7 @@ main {
 }
 
 .thinking-indicator .braille-spinner {
-    margin-right: .4em;
+    margin-right: .8em;
 }
 
 .braille-spinner::before {
