@@ -176,6 +176,8 @@ main {
     }
 
     &.app-main {
+        padding-block: 0;
+
         .shell-scroll {
             --shell-header-space: 0px;
             --shell-scroll-offset: 0px;
