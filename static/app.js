@@ -1236,6 +1236,25 @@ function closeModelOptions() {
     });
 }
 
+let panelActivationUsedPointer = false;
+document.addEventListener('pointerdown', () => {
+    panelActivationUsedPointer = true;
+}, true);
+document.addEventListener('mousedown', () => {
+    panelActivationUsedPointer = true;
+}, true);
+document.addEventListener('touchstart', () => {
+    panelActivationUsedPointer = true;
+}, { capture: true, passive: true });
+document.addEventListener('click', (event) => {
+    if (event.detail > 0) {
+        panelActivationUsedPointer = true;
+    }
+}, true);
+document.addEventListener('keydown', () => {
+    panelActivationUsedPointer = false;
+}, true);
+
 function togglePanel(panelID, panelButton, restoreFocus = true) {
     const selectedPanel = document.getElementById(panelID);
     if (!selectedPanel) {
@@ -1262,8 +1281,11 @@ function togglePanel(panelID, panelButton, restoreFocus = true) {
             ? selectedPanel
             : selectedPanel.querySelector('[data-panel-initial-focus]');
         focusTarget?.focus();
-    } else if (restoreFocus) {
-        panelButton?.focus();
+    } else {
+        panelButton?.blur();
+        if (restoreFocus) {
+            panelButton?.focus();
+        }
     }
     syncPanelSendButton();
     scheduleRollingNumbers();
@@ -2438,7 +2460,7 @@ document.addEventListener('click', (event) => {
 
     const panelButton = event.target.closest('[data-panel-target]');
     if (panelButton) {
-        togglePanel(panelButton.dataset.panelTarget, panelButton, event.detail === 0);
+        togglePanel(panelButton.dataset.panelTarget, panelButton, !panelActivationUsedPointer);
     }
 
     const editButton = event.target.closest('.history-edit');

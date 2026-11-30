@@ -3351,9 +3351,9 @@ main {
                 linear-gradient(var(--color-border), var(--color-border)) top / 100% 1px no-repeat,
                 var(--color-surface-muted);
 
-            > .settings-button:not(.active):not(:hover):not(:focus-visible),
-            > .history-button:not(.active):not(:hover):not(:focus-visible),
-            .chat-options:not([open]) > summary:not(:hover):not(:focus-visible) {
+            > .settings-button:not(.active),
+            > .history-button:not(.active),
+            .chat-options:not([open]) > summary {
                 border-color: transparent;
                 background: transparent;
             }
