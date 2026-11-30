@@ -107,7 +107,14 @@ func (c *Conversation) shapeToolResults(ctx context.Context) ([]Message, error) 
 				var err error
 				summary, err = c.summarizeToolResult(ctx, canonical, index)
 				if err != nil {
-					return nil, err
+					if ctxErr := ctx.Err(); ctxErr != nil {
+						return nil, ctxErr
+					}
+					// Summaries are an optional context reduction. A failed
+					// auxiliary provider must not abort the main completion.
+					// Cache the original result so later rounds do not retry it.
+					c.summaryCache[index] = canonical[index].Content
+					continue
 				}
 				c.summaryCache[index] = summary
 			}

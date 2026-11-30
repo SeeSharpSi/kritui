@@ -543,13 +543,14 @@ func TestToolResultElisionOversizedSummaryKeepsOriginal(t *testing.T) {
 	_ = summary.requestsFor(t, 1)
 }
 
-func TestToolResultElisionSummaryErrorsAndCancellationDoNotMutateHistory(t *testing.T) {
+func TestToolResultElisionSummaryFailureDoesNotBlockMainCompletion(t *testing.T) {
 	for _, test := range []struct {
 		name       string
 		cancel     bool
 		wantCancel bool
+		wantMain   bool
 	}{
-		{name: "provider error"},
+		{name: "provider error", wantMain: true},
 		{name: "context cancellation", cancel: true, wantCancel: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -566,10 +567,11 @@ func TestToolResultElisionSummaryErrorsAndCancellationDoNotMutateHistory(t *test
 				t.Cleanup(summary.server.Close)
 			}
 			main := newElisionProvider(t, elisionTextResponse("chat", "done"))
+			original := strings.Repeat("original ", 8)
 			history := []Message{
 				{Role: "user", Content: "older"},
 				{Role: "assistant", ToolCalls: []ToolCall{elisionToolCall("error-result", "x")}},
-				{Role: "tool", ToolCallID: "error-result", Content: strings.Repeat("original ", 8)},
+				{Role: "tool", ToolCallID: "error-result", Content: original},
 				{Role: "assistant", Content: "older answer"},
 				{Role: "user", Content: "current"},
 			}
@@ -592,13 +594,21 @@ func TestToolResultElisionSummaryErrorsAndCancellationDoNotMutateHistory(t *test
 				if !errors.Is(err, context.Canceled) {
 					t.Errorf("Complete() error = %v, want context.Canceled", err)
 				}
-			} else if err == nil || !strings.Contains(err.Error(), "503") {
-				t.Errorf("Complete() error = %v, want summarizer provider error", err)
+				if after := conversation.Messages(); !reflect.DeepEqual(after, before) {
+					t.Error("cancellation mutated canonical history")
+				}
+			} else if err != nil {
+				t.Fatalf("Complete() error = %v, want main completion to continue", err)
 			}
-			if after := conversation.Messages(); !reflect.DeepEqual(after, before) {
-				t.Error("summary error or cancellation mutated canonical history")
-			}
-			if len(main.requests) != 0 {
+			if test.wantMain {
+				requests := main.requestsFor(t, 1)
+				if !strings.Contains(string(requests[0]), original) {
+					t.Error("main request dropped the original tool result after summary failure")
+				}
+				if strings.Contains(string(requests[0]), summarizedToolResultMarker) {
+					t.Error("main request used a summary marker after summary failure")
+				}
+			} else if len(main.requests) != 0 {
 				t.Error("main provider was called after summary failure")
 			}
 		})
@@ -867,7 +877,7 @@ func TestToolResultElisionObserverReportsOnlyAcceptedSummaries(t *testing.T) {
 	}
 }
 
-func TestToolResultElisionObserverNotCalledWhenSummarizationFails(t *testing.T) {
+func TestToolResultElisionSummaryFailureReportsNoElision(t *testing.T) {
 	summary := &elisionProvider{requests: make(chan []byte, 32)}
 	summary.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -876,10 +886,11 @@ func TestToolResultElisionObserverNotCalledWhenSummarizationFails(t *testing.T) 
 	}))
 	t.Cleanup(summary.server.Close)
 	main := newElisionProvider(t, elisionTextResponse("chat", "done"))
+	original := strings.Repeat("original ", 8)
 	history := []Message{
 		{Role: "user", Content: "older"},
 		{Role: "assistant", ToolCalls: []ToolCall{elisionToolCall("error-result", "x")}},
-		{Role: "tool", ToolCallID: "error-result", Content: strings.Repeat("original ", 8)},
+		{Role: "tool", ToolCallID: "error-result", Content: original},
 		{Role: "assistant", Content: "older answer"},
 		{Role: "user", Content: "current"},
 	}
@@ -887,23 +898,24 @@ func TestToolResultElisionObserverNotCalledWhenSummarizationFails(t *testing.T) 
 	if err := conversation.SetToolResultElision(ToolResultElisionConfig{Mode: ToolResultElisionSummarize, SummaryModel: "summary"}, summary.client(t, "/v1/chat/completions", "summary")); err != nil {
 		t.Fatalf("SetToolResultElision() error: %v", err)
 	}
-	observerCalled := false
-	conversation.SetToolResultElisionObserver(func(context.Context, []ToolResultElision) error {
-		observerCalled = true
+	var got []ToolResultElision
+	conversation.SetToolResultElisionObserver(func(_ context.Context, state []ToolResultElision) error {
+		got = append([]ToolResultElision(nil), state...)
 		return nil
 	})
 	before := conversation.Messages()
-	err := conversation.Complete(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "503") {
-		t.Fatalf("Complete() error = %v, want summarizer provider error", err)
+	if err := conversation.Complete(context.Background()); err != nil {
+		t.Fatalf("Complete() error = %v, want main completion to continue", err)
 	}
-	if observerCalled {
-		t.Error("observer was called after summarization failed")
+	results := chatToolResults(t, main.requestsFor(t, 1)[0])
+	if results["error-result"] != original {
+		t.Errorf("tool result = %q, want original %q", results["error-result"], original)
 	}
-	if len(main.requests) != 0 {
-		t.Error("main provider was called after summarization failed")
+	want := []ToolResultElision{{MessageIndex: 2, ToolCallIndex: 0}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("observer state = %#v, want %#v", got, want)
 	}
-	if after := conversation.Messages(); !reflect.DeepEqual(after, before) {
+	if after := conversation.Messages(); !reflect.DeepEqual(after[:len(before)], before) {
 		t.Error("failed summarization mutated canonical history")
 	}
 }
