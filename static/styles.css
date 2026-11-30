@@ -2502,16 +2502,8 @@ main {
 
         > .settings-button.active,
         > .history-button.active {
-            background: var(--color-surface-muted);
-            border-color: var(--color-accent);
-            color: var(--color-accent);
+            background: color-mix(in srgb, var(--color-text) 8%, transparent);
             z-index: 4;
-
-            &:hover {
-                background: color-mix(in srgb, var(--color-surface-muted) 85%, white);
-                border-color: var(--color-accent);
-                color: var(--color-accent);
-            }
         }
     }
 
@@ -2529,17 +2521,8 @@ main {
 
         &[open] {
             >summary {
-                background: var(--color-surface-muted);
-                border-color: var(--color-accent);
-                color: var(--color-accent);
+                background: color-mix(in srgb, var(--color-text) 8%, transparent);
                 z-index: 5;
-
-                &:hover,
-                &:focus-visible {
-                    background: color-mix(in srgb, var(--color-surface-muted) 85%, white);
-                    border-color: var(--color-accent);
-                    color: var(--color-accent);
-                }
             }
         }
 
@@ -3373,6 +3356,12 @@ main {
             .chat-options:not([open]) > summary:not(:hover):not(:focus-visible) {
                 border-color: transparent;
                 background: transparent;
+            }
+
+            > .settings-button.active,
+            > .history-button.active,
+            .chat-options[open] > summary {
+                border-color: transparent;
             }
         }
 
