@@ -2062,6 +2062,10 @@ let resumeStateRequest = null;
 let resumeStateRetries = 0;
 let resumeStateRetryTimer = 0;
 
+function hasCompletionError() {
+    return Boolean(document.querySelector('#messages > .completion-error'));
+}
+
 function activeChatState() {
     const form = document.querySelector('#message-form');
     if (!form || !document.querySelector('.chat') || !document.querySelector('#message-history') || !document.querySelector('#prompt-inbox')) {
@@ -2100,7 +2104,7 @@ function invalidatesResumeStateTarget(target) {
 }
 
 function reconcileActiveChat() {
-    if (document.visibilityState !== 'visible' || resumeStateRequest) {
+    if (document.visibilityState !== 'visible' || resumeStateRequest || hasCompletionError()) {
         return resumeStateRequest;
     }
     const active = activeChatState();
@@ -2181,6 +2185,10 @@ document.addEventListener('htmx:sse:before:message', invalidateResumeState);
 document.addEventListener('htmx:before:swap', (event) => {
     const ctx = event.detail?.ctx;
     if (!isResumeStateSource(ctx?.sourceElement)) {
+        return;
+    }
+    if (hasCompletionError()) {
+        event.preventDefault();
         return;
     }
     const responseURL = ctx.response?.raw?.url;
@@ -2265,7 +2273,10 @@ document.addEventListener('htmx:sse:after:message', (event) => {
     }
 });
 document.addEventListener('htmx:sse:close', (event) => {
-    if (document.visibilityState !== 'visible') {
+    // The terminal frame already rendered the detailed failure and its
+    // diagnostic ID. A state refresh here would replace that with the generic
+    // interrupted notice.
+    if (document.visibilityState !== 'visible' || hasCompletionError()) {
         return;
     }
     window.clearTimeout(resumeStateRetryTimer);
