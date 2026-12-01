@@ -31,6 +31,7 @@
     --color-gold: #f59e0b;
     --color-error: #f08080;
     --color-success: color-mix(in srgb, #2f9e44 70%, var(--color-text));
+    -webkit-tap-highlight-color: color-mix(in srgb, var(--color-accent) 35%, transparent);
 }
 
 button, input, select, textarea {
