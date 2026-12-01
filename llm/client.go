@@ -327,6 +327,7 @@ func IsContextOverflowError(err error) bool {
 	text := strings.ToLower(apiError.Message + " " + apiError.Body)
 	for _, marker := range []string{
 		"context length", "context_length", "context window", "maximum context",
+		"available context size",
 		"too many tokens", "too long", "prompt is too long", "input is too long",
 		"reduce the length", "maximum number of tokens", "token limit exceeded",
 		"request too large", "string too long",

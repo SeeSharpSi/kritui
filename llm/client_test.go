@@ -445,6 +445,70 @@ func TestCompleteReturnsAPIError(t *testing.T) {
 	}
 }
 
+func TestIsContextOverflowError(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{
+			name: "llama.cpp request exceeds context size",
+			err: &APIError{
+				StatusCode: http.StatusBadRequest,
+				Message:    "request (66573 tokens) exceeds the available context size (65536 tokens), try increasing it.",
+			},
+			want: true,
+		},
+		{
+			name: "context size error in response body",
+			err: &APIError{
+				StatusCode: http.StatusBadRequest,
+				Message:    "Bad Request",
+				Body:       `{"error":{"message":"request (66573 tokens) exceeds the available context size (65536 tokens), try increasing it."}}`,
+			},
+			want: true,
+		},
+		{
+			name: "existing context length marker",
+			err: &APIError{
+				StatusCode: http.StatusBadRequest,
+				Message:    "This model's maximum context length is 8192 tokens.",
+			},
+			want: true,
+		},
+		{
+			name: "unrelated bad request",
+			err: &APIError{
+				StatusCode: http.StatusBadRequest,
+				Message:    "invalid model",
+				Body:       `{"error":{"message":"invalid model"}}`,
+			},
+			want: false,
+		},
+		{
+			name: "context size error on unsupported status",
+			err: &APIError{
+				StatusCode: http.StatusInternalServerError,
+				Message:    "request exceeds the available context size",
+			},
+			want: false,
+		},
+		{
+			name: "non API error",
+			err:  errors.New("request exceeds the available context size"),
+			want: false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := IsContextOverflowError(test.err); got != test.want {
+				t.Errorf("IsContextOverflowError(%v) = %v, want %v", test.err, got, test.want)
+			}
+		})
+	}
+}
+
 func TestCompleteRejectsResponseWithoutChoices(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"id":"completion-1","choices":[]}`))

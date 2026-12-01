@@ -530,6 +530,17 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 	if compaction.created {
 		logCompaction(request.chatID, compaction)
 	}
+	// The conversation may start with a synthetic checkpoint and a pinned
+	// prompt. Only its suffix maps contiguously to the stored transcript.
+	storedStart, conversationStart := 0, 0
+	if keepID := compaction.compaction.KeepMessageID; keepID > 0 {
+		isKeepMessage := func(message llm.Message) bool { return message.ID == keepID }
+		if stored := slices.IndexFunc(snapshot.Messages, isKeepMessage); stored >= 0 {
+			if outbound := slices.IndexFunc(compaction.messages, isKeepMessage); outbound >= 0 {
+				storedStart, conversationStart = stored, outbound
+			}
+		}
+	}
 	messages = compaction.messages
 	var modelInfo llm.ModelInfo
 	modelInfoKnown := false
@@ -593,6 +604,7 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 		return
 	}
 	turnOverhead := estimatePromptOverhead(systemPrompt, request.selected)
+	requestOverhead := turnOverhead
 	conversation.SetRequestShaper(func(shapeContext context.Context, shapeMessages []llm.Message, definitions []tools.Definition) ([]llm.Message, error) {
 		system := ""
 		history := shapeMessages
@@ -600,8 +612,15 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 			system = history[0].Content
 			history = history[1:]
 		}
-		shaped, shapeErr := maybeCompactChat(shapeContext, database, request.chatID, provider, request.model, history, false,
-			estimateTextTokens(system)+estimateToolDefinitions(definitions))
+		// The round boundary has already saved generated messages. Restore their
+		// IDs without discarding outbound-only attachment or tool-result shaping.
+		compactionHistory, historyErr := historyWithCheckpointIDs(history, snapshot.Messages, conversationStart, storedStart)
+		if historyErr != nil {
+			return nil, historyErr
+		}
+		requestOverhead = estimateTextTokens(system) + estimateToolDefinitions(definitions)
+		shaped, shapeErr := maybeCompactChat(shapeContext, database, request.chatID, provider, request.model, compactionHistory, false,
+			requestOverhead)
 		if shapeErr != nil {
 			return nil, shapeErr
 		}
@@ -621,7 +640,7 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 			return snapshotErr
 		}
 		forced, forceErr := maybeCompactChat(handlerContext, database, request.chatID, provider, request.model,
-			snapshot.Messages, true, turnOverhead)
+			snapshot.Messages, true, requestOverhead)
 		if forceErr != nil {
 			return forceErr
 		}
@@ -791,6 +810,33 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 	terminal = ""
 	succeeded = true
 	return
+}
+
+// historyWithCheckpointIDs aligns prepared model messages with the already
+// persisted tool-round snapshot. Stored messages before the initial keep
+// boundary are included for checkpoint validation and never sent verbatim,
+// except for a pinned user prompt, whose prepared form is kept here.
+func historyWithCheckpointIDs(history, stored []llm.Message, conversationStart, storedStart int) ([]llm.Message, error) {
+	if len(history)-conversationStart != len(stored)-storedStart {
+		return nil, fmt.Errorf("align compaction history: %w", kritui_db.ErrConversationConflict)
+	}
+	out := slices.Clone(stored)
+	for _, message := range history[:conversationStart] {
+		if message.ID > 0 {
+			if index := slices.IndexFunc(out[:storedStart], func(stored llm.Message) bool { return stored.ID == message.ID }); index >= 0 {
+				out[index] = message
+			}
+		}
+	}
+	for index, message := range history[conversationStart:] {
+		target := storedStart + index
+		if message.Role != stored[target].Role || (message.ID != 0 && message.ID != stored[target].ID) {
+			return nil, fmt.Errorf("align compaction history: %w", kritui_db.ErrConversationConflict)
+		}
+		message.ID = stored[target].ID
+		out[target] = message
+	}
+	return out, nil
 }
 
 // toolResultElisionUpdate pairs a database update with its location in the

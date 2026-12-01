@@ -109,8 +109,14 @@ func compactedHistory(messages []llm.Message, compaction kritui_db.ChatCompactio
 			"<summary>\n" + compaction.Summary + "\n</summary>\n" +
 			"</conversation-checkpoint>",
 	}
-	out := make([]llm.Message, 0, len(messages)-start+1)
+	out := make([]llm.Message, 0, len(messages)-start+2)
 	out = append(out, checkpoint)
+	// A checkpoint can begin inside the newest user turn when the retained
+	// assistant/tool batch is too large to fit with the prompt. Keep that
+	// prompt verbatim so the model still sees the request being worked on.
+	if latestUser := latestUserIndex(messages); latestUser >= 0 && start > latestUser {
+		out = append(out, messages[latestUser])
+	}
 	out = append(out, messages[start:]...)
 	return out, true
 }
@@ -382,10 +388,9 @@ func summarizeConversation(ctx context.Context, provider providerEntry, model, s
 	if keepStart <= 0 {
 		return "", 0, 0, 0, previousFound, 0, kritui_db.ChatCompactionUsage{}, ErrNothingToCompact
 	}
-	if keepStart < previousStart {
-		previousStart = keepStart
-	}
 	if keepStart <= previousStart {
+		// A new checkpoint must move past the previous kept message instead of
+		// resummarizing a tail that is already represented by the last summary.
 		return "", 0, 0, 0, previousFound, 0, kritui_db.ChatCompactionUsage{}, ErrNothingToCompact
 	}
 	transcriptMessages := messages[previousStart:keepStart]
@@ -487,40 +492,98 @@ func hasCompactionHeadings(value string) bool {
 	return false
 }
 
-// chooseKeepStart finds the newest suffix within the verbatim keep budget.
-// It includes the latest user turn only when that turn is newer than the
-// previous checkpoint, and never leaves a tool result without the assistant
-// message that requested it.
+// chooseKeepStart finds the newest complete assistant/tool batches within the
+// verbatim keep budget. The newest trailing batch is always retained, even
+// when it exceeds the budget. The boundary moves back to the latest user
+// prompt only when it fits; otherwise compactedHistory pins that prompt
+// verbatim instead.
 func chooseKeepStart(messages []llm.Message, keepTokens, previousStart int) int {
-	start := len(messages)
-	total := 0
-	for index := len(messages) - 1; index >= 0; index-- {
-		size := estimateMessageTokens(messages[index]) + 1
-		if keepTokens < 1 {
-			keepTokens = compactionKeepTokens
+	if len(messages) == 0 {
+		return 0
+	}
+	if keepTokens < 1 {
+		keepTokens = compactionKeepTokens
+	}
+	if previousStart < 0 {
+		previousStart = 0
+	}
+	latestUser := latestUserIndex(messages)
+	start := trailingBatchStart(messages)
+	if start < 0 || start <= previousStart {
+		return 0
+	}
+	minStart := 0
+	if previousStart > 0 {
+		minStart = previousStart + 1
+	}
+	total := estimateMessageSpanTokens(messages[start:])
+	for start > minStart && start > latestUser {
+		previous := previousBatchStart(messages, start)
+		if previous < minStart {
+			break
 		}
+		size := estimateMessageSpanTokens(messages[previous:start])
 		if total+size > keepTokens {
 			break
 		}
+		start = previous
 		total += size
-		start = index
 	}
-	if start == len(messages) && start > 0 {
-		start--
-	}
-	for index := start - 1; index > previousStart; index-- {
-		if messages[index].Role == "user" {
-			start = index
-			break
-		}
-	}
-	for start > 0 && messages[start].Role == "tool" {
-		start--
-	}
-	if start < 0 {
+	// Summarizing only the first prompt adds no durable context: the prompt is
+	// still needed verbatim for the trailing batch. Let manual and automatic
+	// callers report that there is nothing useful to compact.
+	if start == 1 && latestUser <= 0 && messages[0].Role == "user" && messages[1].Role != "user" {
 		return 0
 	}
 	return start
+}
+
+// trailingBatchStart returns the first index of the newest complete
+// assistant/tool batch at the end of the transcript. A trailing user prompt
+// begins its own turn and is returned as-is.
+func trailingBatchStart(messages []llm.Message) int {
+	index := len(messages) - 1
+	if index < 0 {
+		return -1
+	}
+	if messages[index].Role != "tool" {
+		return index
+	}
+	for index >= 0 && messages[index].Role == "tool" {
+		index--
+	}
+	if index >= 0 && messages[index].Role == "assistant" {
+		return index
+	}
+	return -1
+}
+
+// previousBatchStart returns the first index of the complete batch before
+// start. An assistant message keeps all tool results that follow it, so the
+// returned boundary never splits a call from its results.
+func previousBatchStart(messages []llm.Message, start int) int {
+	index := start - 1
+	if index < 0 {
+		return -1
+	}
+	if messages[index].Role != "tool" {
+		return index
+	}
+	for index >= 0 && messages[index].Role == "tool" {
+		index--
+	}
+	if index >= 0 && messages[index].Role == "assistant" {
+		return index
+	}
+	return -1
+}
+
+func estimateMessageSpanTokens(messages []llm.Message) int {
+	total := 0
+	for _, message := range messages {
+		total += estimateMessageTokens(message) + 1
+	}
+	return total
 }
 
 // buildCompactionTranscript renders plain text with clipped tool output. If the
@@ -579,7 +642,7 @@ func latestUserIndex(messages []llm.Message) int {
 			return index
 		}
 	}
-	return 0
+	return -1
 }
 
 func clipCompactionText(value string) string {

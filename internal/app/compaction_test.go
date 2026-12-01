@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,10 +11,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"seesharpsi/kritui/commands"
 	kritui_db "seesharpsi/kritui/db"
+	"seesharpsi/kritui/llm"
+	"seesharpsi/kritui/tools"
 )
 
 func compactionProviderServer(t *testing.T, summary string) *httptest.Server {
@@ -316,7 +320,8 @@ func TestCompletionRecoversFromContextOverflowOnce(t *testing.T) {
 		mainRequests++
 		if mainRequests == 1 {
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":{"message":"This model's maximum context length is 8192 tokens","type":"invalid_request_error"}}`))
+			// Exact llama-server wording used by the local Inkling models.
+			_, _ = w.Write([]byte(`{"error":{"message":"request (66573 tokens) exceeds the available context size (65536 tokens), try increasing it.","type":"invalid_request_error"}}`))
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -639,6 +644,489 @@ func TestModelContextWindowFetchesProviderModelsOnDemand(t *testing.T) {
 	provider := providerEntry{ID: 4242, Name: "Test", Endpoint: server.URL + "/v1/chat/completions", APIKey: "test-key"}
 	if got := modelContextWindow(context.Background(), provider, "main-model"); got != 32768 {
 		t.Fatalf("context window = %d, want 32768", got)
+	}
+}
+
+const (
+	compactionFirstTurnWindow       = 24_000
+	compactionFirstTurnProviderMax  = 22_000
+	compactionFirstTurnToolBodySize = 20_000
+)
+
+type compactionFirstTurnTool struct {
+	mu     sync.Mutex
+	counts map[string]int
+}
+
+func (tool *compactionFirstTurnTool) Definition() tools.Definition {
+	return tools.Definition{
+		Name:        "lookup",
+		Description: "Returns a deterministic large fixture result.",
+		Parameters:  json.RawMessage(`{"type":"object","properties":{"key":{"type":"string"}},"required":["key"]}`),
+	}
+}
+
+func (tool *compactionFirstTurnTool) Execute(_ context.Context, arguments json.RawMessage) (string, error) {
+	var input struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(arguments, &input); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(input.Key) == "" {
+		return "", fmt.Errorf("lookup key is required")
+	}
+	tool.mu.Lock()
+	tool.counts[input.Key]++
+	tool.mu.Unlock()
+	return compactionFirstTurnToolResult(input.Key), nil
+}
+
+func (tool *compactionFirstTurnTool) snapshotCounts() map[string]int {
+	tool.mu.Lock()
+	defer tool.mu.Unlock()
+	counts := make(map[string]int, len(tool.counts))
+	for key, count := range tool.counts {
+		counts[key] = count
+	}
+	return counts
+}
+
+func compactionFirstTurnCallID(prefix string, index int) string {
+	return "call-" + strings.ToLower(prefix) + "-" + strconv.Itoa(index)
+}
+
+func compactionFirstTurnKey(prefix string, index int) string {
+	return prefix + strconv.Itoa(index)
+}
+
+func compactionFirstTurnToolResult(key string) string {
+	marker := "TOOL-RESULT-" + key + "|"
+	if strings.HasPrefix(key, "C") {
+		return marker + "small final tool output"
+	}
+	fill := byte('x')
+	if key != "" {
+		fill = key[0] | 0x20
+	}
+	if len(marker) >= compactionFirstTurnToolBodySize {
+		return marker
+	}
+	return marker + strings.Repeat(string(fill), compactionFirstTurnToolBodySize-len(marker))
+}
+
+type compactionFirstTurnProviderRequest struct {
+	kind     string
+	tokens   int
+	messages []llm.Message
+}
+
+type compactionFirstTurnProvider struct {
+	mu               sync.Mutex
+	mainRequests     int
+	summaryRequests  int
+	overflowRequests int
+	requests         []compactionFirstTurnProviderRequest
+	summaryText      string
+}
+
+func (provider *compactionFirstTurnProvider) snapshotRequests() []compactionFirstTurnProviderRequest {
+	provider.mu.Lock()
+	defer provider.mu.Unlock()
+	return slices.Clone(provider.requests)
+}
+
+func (provider *compactionFirstTurnProvider) requestCounts() (main, summary, overflow int) {
+	provider.mu.Lock()
+	defer provider.mu.Unlock()
+	return provider.mainRequests, provider.summaryRequests, provider.overflowRequests
+}
+
+func (provider *compactionFirstTurnProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet || strings.HasSuffix(r.URL.Path, "/models") {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, fmt.Sprintf(`{"data":[{"id":"main-model","context_length":%d}]}`, compactionFirstTurnWindow))
+		return
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "read request", http.StatusBadRequest)
+		return
+	}
+	var request struct {
+		Messages []llm.Message     `json:"messages"`
+		Tools    []json.RawMessage `json:"tools"`
+	}
+	if err := json.Unmarshal(body, &request); err != nil {
+		http.Error(w, "decode request", http.StatusBadRequest)
+		return
+	}
+	tokens := 0
+	summaryRequest := false
+	for _, message := range request.Messages {
+		tokens += estimateTextTokens(message.Content)
+		for _, call := range message.ToolCalls {
+			tokens += estimateTextTokens(call.Function.Name)
+			tokens += estimateTextTokens(call.Function.Arguments)
+		}
+		if message.Role == "system" && strings.Contains(message.Content, "You summarize an ongoing conversation") {
+			summaryRequest = true
+		}
+	}
+	for _, definition := range request.Tools {
+		tokens += estimateTextTokens(string(definition))
+	}
+
+	provider.mu.Lock()
+	if summaryRequest {
+		provider.summaryRequests++
+		provider.requests = append(provider.requests, compactionFirstTurnProviderRequest{
+			kind: "summary", tokens: tokens, messages: slices.Clone(request.Messages),
+		})
+		provider.mu.Unlock()
+		writeCompactionFirstTurnResponse(w, map[string]any{
+			"id": "compaction-summary", "model": "main-model",
+			"choices": []map[string]any{{
+				"message":       map[string]any{"role": "assistant", "content": provider.summaryText},
+				"finish_reason": "stop",
+			}},
+			"usage": map[string]int{"prompt_tokens": 321, "completion_tokens": 45, "total_tokens": 366},
+		})
+		return
+	}
+	if tokens > compactionFirstTurnProviderMax {
+		provider.overflowRequests++
+		provider.requests = append(provider.requests, compactionFirstTurnProviderRequest{
+			kind: "overflow", tokens: tokens, messages: slices.Clone(request.Messages),
+		})
+		provider.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":{"message":"request (66573 tokens) exceeds the available context size (65536 tokens), try increasing it.","type":"invalid_request_error"}}`)
+		return
+	}
+	provider.mainRequests++
+	mainRequest := provider.mainRequests
+	provider.requests = append(provider.requests, compactionFirstTurnProviderRequest{
+		kind: "main", tokens: tokens, messages: slices.Clone(request.Messages),
+	})
+	provider.mu.Unlock()
+
+	var calls []map[string]any
+	switch mainRequest {
+	case 1:
+		calls = compactionFirstTurnToolCalls("A", 3)
+	case 2:
+		calls = compactionFirstTurnToolCalls("B", 3)
+	case 3:
+		calls = compactionFirstTurnToolCalls("C", 1)
+	default:
+		writeCompactionFirstTurnResponse(w, map[string]any{
+			"id": "final-answer", "model": "main-model",
+			"choices": []map[string]any{{
+				"message":       map[string]any{"role": "assistant", "content": "Final answer after compacted tool work."},
+				"finish_reason": "stop",
+			}},
+			"usage": map[string]int{"prompt_tokens": tokens, "completion_tokens": 8, "total_tokens": tokens + 8},
+		})
+		return
+	}
+	writeCompactionFirstTurnResponse(w, map[string]any{
+		"id": "tool-round-" + strconv.Itoa(mainRequest), "model": "main-model",
+		"choices": []map[string]any{{
+			"message":       map[string]any{"role": "assistant", "content": "", "tool_calls": calls},
+			"finish_reason": "tool_calls",
+		}},
+		"usage": map[string]int{"prompt_tokens": tokens, "completion_tokens": 20, "total_tokens": tokens + 20},
+	})
+}
+
+func compactionFirstTurnToolCalls(prefix string, count int) []map[string]any {
+	calls := make([]map[string]any, 0, count)
+	for index := 1; index <= count; index++ {
+		calls = append(calls, map[string]any{
+			"id":   compactionFirstTurnCallID(prefix, index),
+			"type": "function",
+			"function": map[string]any{
+				"name":      "lookup",
+				"arguments": fmt.Sprintf(`{"key":%q}`, compactionFirstTurnKey(prefix, index)),
+			},
+		})
+	}
+	return calls
+}
+
+func writeCompactionFirstTurnResponse(w http.ResponseWriter, response map[string]any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(response)
+}
+
+func compactionFirstTurnMessageText(messages []llm.Message) string {
+	var text strings.Builder
+	for _, message := range messages {
+		text.WriteString(message.Content)
+		text.WriteByte('\n')
+	}
+	return text.String()
+}
+
+func compactionFirstTurnHasToolCalls(message llm.Message, callIDs ...string) bool {
+	seen := make(map[string]bool, len(message.ToolCalls))
+	for _, call := range message.ToolCalls {
+		seen[call.ID] = true
+	}
+	for _, callID := range callIDs {
+		if !seen[callID] {
+			return false
+		}
+	}
+	return true
+}
+
+func compactionFirstTurnToolContent(messages []llm.Message, callID string) (string, bool) {
+	for _, message := range messages {
+		if message.Role == "tool" && message.ToolCallID == callID {
+			return message.Content, true
+		}
+	}
+	return "", false
+}
+
+func TestCompletionCompactsOversizedToolHeavyFirstTurnBeforeProviderLimit(t *testing.T) {
+	database := openTestDatabase(t)
+	const chatID int64 = 1
+	seedCurrentChat(t, database, chatID)
+	const prompt = "Keep this exact original prompt while the first turn runs a long tool loop."
+	insertAcceptedUser(t, database, chatID, prompt)
+	const summaryText = "## Objective\nFinish the tool-heavy first turn without losing the prompt or the latest tool batch."
+
+	provider := &compactionFirstTurnProvider{summaryText: summaryText}
+	server := httptest.NewServer(provider)
+	defer server.Close()
+	useModelsDevService(t, newCatalogService(t, catalogFixture(server.URL+"/v1", "main-model",
+		fmt.Sprintf(`{"name":"Test","limit":{"context":%d}}`, compactionFirstTurnWindow))))
+	t.Setenv("LLM_KEY", "test-key")
+	t.Setenv("LLM_ENDPOINT", server.URL+"/v1/chat/completions")
+	t.Setenv("LLM_MODEL", "main-model")
+
+	tool := &compactionFirstTurnTool{counts: make(map[string]int)}
+	registry, err := tools.NewRegistry(tool)
+	if err != nil {
+		t.Fatalf("create tool registry: %v", err)
+	}
+	toolCalls := newToolCallStore()
+	response := completeForm(t, messageCompletionHandler(database, registry, toolCalls, nil), toolCalls,
+		"/messages/complete?chat=1", url.Values{
+			"model":   {"main-model"},
+			"request": {newToolCallRequest(t, toolCalls, chatID)},
+			"tool":    {"lookup"},
+		})
+	if response.Code != http.StatusOK {
+		t.Fatalf("completion status = %d; body = %q", response.Code, response.Body.String())
+	}
+	requireContains(t, response.Body.String(), "Final answer after compacted tool work.")
+
+	requests := provider.snapshotRequests()
+	var mainIndices []int
+	summaryIndex, overflowIndex := -1, -1
+	for index, request := range requests {
+		switch request.kind {
+		case "main":
+			mainIndices = append(mainIndices, index)
+		case "summary":
+			if summaryIndex < 0 {
+				summaryIndex = index
+			}
+		case "overflow":
+			if overflowIndex < 0 {
+				overflowIndex = index
+			}
+		}
+	}
+	if overflowIndex >= 0 {
+		t.Fatalf("provider overflowed at request %d; proactive compaction did not run before the fake limit", overflowIndex)
+	}
+	if summaryIndex < 0 {
+		t.Fatal("completion never requested a compaction summary")
+	}
+	if len(mainIndices) != 4 {
+		t.Fatalf("main provider requests = %d, want 4 (two tool rounds, one summary, one reapply round)", len(mainIndices))
+	}
+	if !(mainIndices[1] < summaryIndex && summaryIndex < mainIndices[2]) {
+		t.Fatalf("summary request index = %d, main request indices = %v; want summary after the second tool round and before the reapply round", summaryIndex, mainIndices)
+	}
+	if main, summary, overflow := provider.requestCounts(); main != 4 || summary != 1 || overflow != 0 {
+		t.Fatalf("provider request counts = %d main, %d summary, %d overflow; want 4, 1, 0", main, summary, overflow)
+	}
+
+	compacted := requests[mainIndices[2]]
+	if compacted.tokens >= compactionFirstTurnProviderMax {
+		t.Fatalf("compacted main request tokens = %d, fake limit = %d", compacted.tokens, compactionFirstTurnProviderMax)
+	}
+	checkpointIndex, promptIndex, batchIndex := -1, -1, -1
+	for index, message := range compacted.messages {
+		switch {
+		case message.Role == "user" && strings.Contains(message.Content, "<conversation-checkpoint>"):
+			checkpointIndex = index
+		case message.Role == "user" && message.Content == prompt:
+			promptIndex = index
+		case message.Role == "assistant" && compactionFirstTurnHasToolCalls(message,
+			compactionFirstTurnCallID("B", 1), compactionFirstTurnCallID("B", 2), compactionFirstTurnCallID("B", 3)):
+			batchIndex = index
+		}
+	}
+	if checkpointIndex < 0 {
+		t.Fatal("compacted main request has no synthetic checkpoint")
+	}
+	if promptIndex < 0 {
+		t.Fatal("compacted main request lost the exact original user prompt")
+	}
+	if batchIndex < 0 {
+		t.Fatal("compacted main request lost the latest whole assistant tool batch")
+	}
+	if !(checkpointIndex < promptIndex && promptIndex < batchIndex) {
+		t.Fatalf("compacted request order = checkpoint %d, prompt %d, latest batch %d; want checkpoint, pinned prompt, then batch", checkpointIndex, promptIndex, batchIndex)
+	}
+	if !strings.Contains(compacted.messages[checkpointIndex].Content, summaryText) {
+		t.Errorf("checkpoint does not contain the summary: %q", compacted.messages[checkpointIndex].Content)
+	}
+	for index := 1; index <= 3; index++ {
+		callID := compactionFirstTurnCallID("B", index)
+		content, found := compactionFirstTurnToolContent(compacted.messages, callID)
+		if !found {
+			t.Fatalf("compacted request is missing tool result %q", callID)
+		}
+		if want := compactionFirstTurnToolResult(compactionFirstTurnKey("B", index)); content != want {
+			t.Errorf("compacted tool result %q length = %d, want full %d-byte result", callID, len(content), len(want))
+		}
+	}
+	compactedText := compactionFirstTurnMessageText(compacted.messages)
+	for index := 1; index <= 3; index++ {
+		requireNotContains(t, compactedText, "TOOL-RESULT-"+compactionFirstTurnKey("A", index)+"|")
+	}
+	for _, message := range compacted.messages {
+		for _, call := range message.ToolCalls {
+			if strings.HasPrefix(call.ID, "call-a-") {
+				t.Errorf("compacted request retained older assistant tool call %q", call.ID)
+			}
+		}
+	}
+
+	reapplied := requests[mainIndices[3]]
+	reappliedText := compactionFirstTurnMessageText(reapplied.messages)
+	requireContains(t, reappliedText, "<conversation-checkpoint>", prompt)
+	if !strings.Contains(reappliedText, compactionFirstTurnToolResult("C1")) {
+		t.Error("reapplied request is missing the final small tool round result")
+	}
+	for index := 1; index <= 3; index++ {
+		callID := compactionFirstTurnCallID("B", index)
+		content, found := compactionFirstTurnToolContent(reapplied.messages, callID)
+		if !found {
+			t.Fatalf("reapplied request is missing kept tool result %q", callID)
+		}
+		if want := compactionFirstTurnToolResult(compactionFirstTurnKey("B", index)); content != want {
+			t.Errorf("reapplied tool result %q length = %d, want full %d-byte result", callID, len(content), len(want))
+		}
+		requireNotContains(t, reappliedText, "TOOL-RESULT-"+compactionFirstTurnKey("A", index)+"|")
+	}
+	if main, summary, overflow := provider.requestCounts(); main != 4 || summary != 1 || overflow != 0 {
+		t.Fatalf("checkpoint was not reapplied cleanly: counts = %d main, %d summary, %d overflow", main, summary, overflow)
+	}
+
+	counts := tool.snapshotCounts()
+	wantKeys := []string{"A1", "A2", "A3", "B1", "B2", "B3", "C1"}
+	if len(counts) != len(wantKeys) {
+		t.Fatalf("tool keys = %v, want exactly %v", counts, wantKeys)
+	}
+	for _, key := range wantKeys {
+		if counts[key] != 1 {
+			t.Errorf("tool %q executed %d times, want once", key, counts[key])
+		}
+	}
+
+	stored, err := kritui_db.GetMessages(context.Background(), database, chatID)
+	if err != nil {
+		t.Fatalf("load stored messages: %v", err)
+	}
+	storedToolResults := make(map[string]string)
+	for _, message := range stored {
+		if message.Role == "tool" {
+			storedToolResults[message.ToolCallID] = message.Content
+		}
+	}
+	for _, key := range wantKeys {
+		prefix := string(key[0])
+		index, err := strconv.Atoi(string(key[1]))
+		if err != nil {
+			t.Fatalf("parse tool key %q: %v", key, err)
+		}
+		callID := compactionFirstTurnCallID(prefix, index)
+		content, found := storedToolResults[callID]
+		if !found {
+			t.Fatalf("stored conversation lost tool result %q", callID)
+		}
+		if want := compactionFirstTurnToolResult(key); content != want {
+			t.Errorf("stored tool result %q was rewritten: length %d, want %d", callID, len(content), len(want))
+		}
+	}
+
+	compaction, found, err := kritui_db.GetLatestChatCompaction(context.Background(), database, chatID)
+	if err != nil {
+		t.Fatalf("load latest compaction: %v", err)
+	}
+	if !found {
+		t.Fatal("no compaction checkpoint was stored")
+	}
+	if compaction.Summary != summaryText {
+		t.Errorf("stored summary = %q, want %q", compaction.Summary, summaryText)
+	}
+	if compaction.InputTokens != 321 || compaction.OutputTokens != 45 {
+		t.Errorf("stored compaction usage = %d in, %d out; want summary usage 321/45", compaction.InputTokens, compaction.OutputTokens)
+	}
+	var keepRole string
+	if err := database.QueryRow(`SELECT role FROM messages WHERE id = ?`, compaction.KeepMessageID).Scan(&keepRole); err != nil {
+		t.Fatalf("load kept message: %v", err)
+	}
+	if keepRole != "assistant" {
+		t.Errorf("kept message role = %q, want assistant at the start of the latest whole batch", keepRole)
+	}
+	rows, err := database.Query(`SELECT call_id FROM message_tool_calls WHERE message_id = ? ORDER BY position`, compaction.KeepMessageID)
+	if err != nil {
+		t.Fatalf("load kept tool calls: %v", err)
+	}
+	defer rows.Close()
+	var keptCalls []string
+	for rows.Next() {
+		var callID string
+		if err := rows.Scan(&callID); err != nil {
+			t.Fatalf("scan kept tool call: %v", err)
+		}
+		keptCalls = append(keptCalls, callID)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate kept tool calls: %v", err)
+	}
+	wantCalls := []string{
+		compactionFirstTurnCallID("B", 1),
+		compactionFirstTurnCallID("B", 2),
+		compactionFirstTurnCallID("B", 3),
+	}
+	if !slices.Equal(keptCalls, wantCalls) {
+		t.Errorf("kept message tool calls = %v, want the latest whole batch %v", keptCalls, wantCalls)
+	}
+	var lastRole, lastContent string
+	if err := database.QueryRow(`SELECT role, content FROM messages WHERE id = ?`, compaction.LastMessageID).Scan(&lastRole, &lastContent); err != nil {
+		t.Fatalf("load compaction last message: %v", err)
+	}
+	if lastRole != "tool" || lastContent != compactionFirstTurnToolResult("B3") {
+		t.Errorf("compaction last message = %q/%d bytes, want the last tool result of the latest batch", lastRole, len(lastContent))
+	}
+	var compactionCount int
+	if err := database.QueryRow(`SELECT COUNT(*) FROM chat_compactions WHERE chat_id = ?`, chatID).Scan(&compactionCount); err != nil {
+		t.Fatalf("count compactions: %v", err)
+	}
+	if compactionCount != 1 {
+		t.Errorf("stored compactions = %d, want exactly one proactive checkpoint", compactionCount)
 	}
 }
 
