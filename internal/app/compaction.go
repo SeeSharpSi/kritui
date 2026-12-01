@@ -21,7 +21,7 @@ const (
 	compactionKeepTokens      = 15_000
 	compactionReserveShare    = 0.15
 	compactionReserveMin      = 16_000
-	compactionSummaryTimeout  = 90 * time.Second
+	compactionSummaryTimeout  = 10 * time.Minute
 	compactionTranscriptClip  = 2_000
 	compactionSummaryFallback = 100_000
 	compactionPrecomputeLead  = 60_000
