@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	kritui_db "seesharpsi/kritui/db"
 	"seesharpsi/kritui/llm"
@@ -35,6 +36,8 @@ var (
 	ErrCompactionInProgress = errors.New("completion is running")
 	// ErrCompactionUnavailable reports that no model provider can write a summary.
 	ErrCompactionUnavailable = errors.New("no model provider is configured")
+	// errCompactionEmptySummary reports a provider response with no usable text.
+	errCompactionEmptySummary = errors.New("provider returned an empty summary")
 )
 
 const conversationCompactionSystemPrompt = `You summarize an ongoing conversation so another assistant can resume the work.
@@ -182,7 +185,7 @@ func maybeCompactChat(ctx context.Context, database *sql.DB, chatID int64, provi
 		log.Printf("use precomputed compaction for chat %d: %v", chatID, createErr)
 	}
 
-	summary, keepMessageID, summarized, kept, previous, size, usage, err := summarizeConversation(ctx, provider, model, summaryModel, messages, outcome.messages, compaction, found, overheadTokens, settings)
+	summary, keepMessageID, summarized, kept, previous, size, usage, err := summarizeConversation(ctx, provider, model, summaryModel, messages, compaction, found, overheadTokens, settings)
 	if err != nil {
 		if !force && errors.Is(err, ErrNothingToCompact) {
 			log.Printf("automatic compaction skipped for chat %d: %v", chatID, err)
@@ -369,9 +372,9 @@ func estimateTextTokens(value string) int {
 }
 
 // summarizeConversation writes the structured summary and chooses the first
-// message kept verbatim. When a previous checkpoint exists, only messages from
-// its kept tail onward are replayed into the update prompt.
-func summarizeConversation(ctx context.Context, provider providerEntry, model, summaryModel string, messages, outbound []llm.Message, previous kritui_db.ChatCompaction, previousFound bool, overheadTokens int, settings kritui_db.CompactionConfig) (string, int64, int, int, bool, int, kritui_db.ChatCompactionUsage, error) {
+// message kept verbatim. The summary request carries only the previous
+// checkpoint and a bounded, labeled transcript of the messages being compacted.
+func summarizeConversation(ctx context.Context, provider providerEntry, model, summaryModel string, messages []llm.Message, previous kritui_db.ChatCompaction, previousFound bool, overheadTokens int, settings kritui_db.CompactionConfig) (string, int64, int, int, bool, int, kritui_db.ChatCompactionUsage, error) {
 	previousStart := 0
 	if previousFound {
 		for index := range messages {
@@ -394,82 +397,142 @@ func summarizeConversation(ctx context.Context, provider providerEntry, model, s
 		return "", 0, 0, 0, previousFound, 0, kritui_db.ChatCompactionUsage{}, ErrNothingToCompact
 	}
 	transcriptMessages := messages[previousStart:keepStart]
+	instruction := "Summarize the conversation above into the structured checkpoint. Return only the summary."
+	header := "Conversation to compact:\n"
+	if previousFound {
+		instruction = "Update the existing checkpoint using the newer conversation above. Preserve unresolved requirements and work, remove resolved items, and return only the updated summary."
+		header = "Existing checkpoint summary:\n" + previous.Summary + "\n\nNewer conversation:\n"
+	}
+	// Reserve the summary system prompt, previous summary, and instruction.
+	// Chat tool overhead belongs to the post-compaction history, not this
+	// tool-free summary request.
+	requestOverhead := estimateTextTokens(conversationCompactionSystemPrompt) + estimateTextTokens(header+"\n\n"+instruction)
 	budget := modelContextWindow(ctx, provider, summaryModel)
 	if budget <= 0 {
 		budget = modelContextWindow(ctx, provider, model)
-	}
-	if budget <= 0 {
-		budget = compactionSummaryFallback
-	}
-	transcriptBudget := budget - compactionReserve(budget, settings.BufferPercent) - overheadTokens
-	if transcriptBudget < 1_000 {
-		transcriptBudget = 1_000
 	}
 	client, err := llm.New(provider.APIKey, summaryModel, provider.Endpoint, llm.ClientOptions{})
 	if err != nil {
 		return "", 0, 0, 0, previousFound, 0, kritui_db.ChatCompactionUsage{}, fmt.Errorf("configure compaction model: %w", err)
 	}
-	summaryContext, cancel := context.WithTimeout(ctx, compactionSummaryTimeout)
-	defer cancel()
-	instruction := "Summarize the conversation above into the structured checkpoint. Return only the summary."
-	if previousFound {
-		instruction = "Update the existing checkpoint using the newer conversation above. Preserve unresolved requirements and work, remove resolved items, and return only the updated summary."
-	}
-	request := make([]llm.Message, 0, len(outbound)+2)
-	request = append(request, llm.Message{Role: "system", Content: conversationCompactionSystemPrompt})
-	request = append(request, outbound...)
-	request = append(request, llm.Message{Role: "user", Content: instruction})
-	transcript := buildCompactionTranscript(transcriptMessages, transcriptBudget)
-	fallbackText := transcript
-	if previousFound {
-		fallbackText = "Existing checkpoint summary:\n" + previous.Summary + "\n\nNewer conversation:\n" + transcript
-	}
-	fallback := []llm.Message{
-		{Role: "system", Content: conversationCompactionSystemPrompt},
-		{Role: "user", Content: fallbackText + "\n\n" + instruction},
-	}
-	summary, usage, err := completeCompactionSummary(summaryContext, client, request)
-	if err != nil {
-		// A full-history request may be too large for the summary model. Fall
-		// back to the clipped text transcript, which drops oldest detail first.
-		summary, usage, err = completeCompactionSummary(summaryContext, client, fallback)
-	}
+	summary, usage, err := summarizeWithBudget(ctx, client, transcriptMessages, header, instruction,
+		compactionTranscriptBudget(budget, requestOverhead, settings))
 	if err != nil && summaryModel != model {
 		// The configured summary model may not exist on the chat's provider,
 		// especially after switching providers. Use the chat model instead.
 		fallbackClient, clientErr := llm.New(provider.APIKey, model, provider.Endpoint, llm.ClientOptions{})
 		if clientErr == nil {
 			log.Printf("compaction summary model %q failed, retrying with chat model %q: %v", summaryModel, model, err)
-			summary, usage, err = completeCompactionSummary(summaryContext, fallbackClient, fallback)
+			summary, usage, err = summarizeWithBudget(ctx, fallbackClient, transcriptMessages, header, instruction,
+				compactionTranscriptBudget(modelContextWindow(ctx, provider, model), requestOverhead, settings))
 		}
 	}
 	if err != nil {
 		return "", 0, 0, 0, previousFound, 0, kritui_db.ChatCompactionUsage{}, fmt.Errorf("summarize conversation: %w", err)
-	}
-	summary = cleanCompactionSummary(summary)
-	if summary == "" {
-		return "", 0, 0, 0, previousFound, 0, kritui_db.ChatCompactionUsage{}, fmt.Errorf("summarize conversation: provider returned an empty summary")
 	}
 	keepMessageID := messages[keepStart].ID
 	return summary, keepMessageID, keepStart - previousStart, len(messages) - keepStart, previousFound,
 		estimateTextTokens(summary) + estimateMessagesTokens(messages[keepStart:]) + overheadTokens, usage, nil
 }
 
-func completeCompactionSummary(ctx context.Context, client *llm.Client, messages []llm.Message) (string, kritui_db.ChatCompactionUsage, error) {
-	completion, err := client.CompleteMessages(ctx, messages)
+func compactionTranscriptBudget(window, requestOverhead int, settings kritui_db.CompactionConfig) int {
+	if window <= 0 {
+		window = compactionSummaryFallback
+	}
+	budget := window - compactionReserve(window, settings.BufferPercent) - requestOverhead
+	if budget < 1_000 {
+		budget = 1_000
+	}
+	return budget
+}
+
+// summarizeWithBudget sends one bounded transcript request and retries once
+// with a leaner transcript when the provider overflows, times out, or returns
+// no usable text while the caller's context is still live.
+func summarizeWithBudget(ctx context.Context, client *llm.Client, transcriptMessages []llm.Message, header, instruction string, transcriptBudget int) (string, kritui_db.ChatCompactionUsage, error) {
+	summary, usage, err := completeCompactionTranscript(ctx, client, transcriptMessages, header, instruction, transcriptBudget)
+	if err == nil {
+		return summary, usage, nil
+	}
+	if !compactionRetryable(ctx, err) {
+		return "", usage, err
+	}
+	leanBudget := transcriptBudget / 2
+	if leanBudget < 1 {
+		leanBudget = 1
+	}
+	if leanBudget >= transcriptBudget {
+		return "", usage, err
+	}
+	return completeCompactionTranscript(ctx, client, transcriptMessages, header, instruction, leanBudget)
+}
+
+func compactionRetryable(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, errCompactionEmptySummary) || llm.IsContextOverflowError(err) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var timeout interface{ Timeout() bool }
+	return errors.As(err, &timeout) && timeout.Timeout()
+}
+
+func completeCompactionTranscript(ctx context.Context, client *llm.Client, transcriptMessages []llm.Message, header, instruction string, transcriptBudget int) (string, kritui_db.ChatCompactionUsage, error) {
+	request := []llm.Message{
+		{Role: "system", Content: conversationCompactionSystemPrompt},
+		{Role: "user", Content: header + buildCompactionTranscript(transcriptMessages, transcriptBudget) + "\n\n" + instruction},
+	}
+	summary, usage, err := completeCompactionSummary(ctx, client, request)
 	if err != nil {
+		return "", usage, err
+	}
+	if summary == "" {
+		return "", usage, errCompactionEmptySummary
+	}
+	return summary, usage, nil
+}
+
+func completeCompactionSummary(ctx context.Context, client *llm.Client, messages []llm.Message) (string, kritui_db.ChatCompactionUsage, error) {
+	completion, err := completeCompactionAttempt(ctx, client, messages)
+	if err != nil {
+		if isCompactionEmptyCompletionError(err) {
+			return "", kritui_db.ChatCompactionUsage{}, errCompactionEmptySummary
+		}
 		return "", kritui_db.ChatCompactionUsage{}, err
 	}
+	summary := cleanCompactionSummary(completion.Content)
 	usage := compactionUsage(completion)
-	if !hasCompactionHeadings(completion.Content) && strings.TrimSpace(completion.Content) != "" {
+	if !hasCompactionHeadings(summary) && summary != "" {
 		nudged := append(append([]llm.Message{}, messages...), completion,
 			llm.Message{Role: "user", Content: "The previous response did not use the required headings. Return only the structured summary with the exact headings from the system prompt. Do not call tools."})
-		if retry, retryErr := client.CompleteMessages(ctx, nudged); retryErr == nil {
-			completion = retry
-			usage = compactionUsage(retry)
+		if retry, retryErr := completeCompactionAttempt(ctx, client, nudged); retryErr == nil {
+			if retrySummary := cleanCompactionSummary(retry.Content); retrySummary != "" {
+				summary = retrySummary
+				usage = compactionUsage(retry)
+			}
 		}
 	}
-	return completion.Content, usage, nil
+	return summary, usage, nil
+}
+
+// isCompactionEmptyCompletionError matches the llm package's rejection of an
+// assistant response with no text or tool calls. That package has no exported
+// sentinel for this validation error.
+func isCompactionEmptyCompletionError(err error) bool {
+	return err != nil && err.Error() == "llm: assistant message must contain content or tool calls"
+}
+
+// completeCompactionAttempt gives each provider request its own deadline so a
+// failed or corrected attempt does not consume the fallback's budget. Caller
+// cancellation still bounds every attempt.
+func completeCompactionAttempt(ctx context.Context, client *llm.Client, messages []llm.Message) (llm.Message, error) {
+	if err := ctx.Err(); err != nil {
+		return llm.Message{}, err
+	}
+	attemptContext, cancel := context.WithTimeout(ctx, compactionSummaryTimeout)
+	defer cancel()
+	return client.CompleteMessages(attemptContext, messages)
 }
 
 func compactionUsage(message llm.Message) kritui_db.ChatCompactionUsage {
@@ -586,29 +649,87 @@ func estimateMessageSpanTokens(messages []llm.Message) int {
 	return total
 }
 
-// buildCompactionTranscript renders plain text with clipped tool output. If the
-// transcript is over budget, the oldest entries are omitted first.
+// buildCompactionTranscript renders plain text with clipped tool output. When
+// over budget, the oldest entries are omitted and the newest entry plus the
+// omission marker are still constrained to the budget.
 func buildCompactionTranscript(messages []llm.Message, budget int) string {
 	entries := make([]string, 0, len(messages))
+	bodyBytes := 0
 	for _, message := range messages {
 		if entry := compactionTranscriptEntry(message); entry != "" {
+			if len(entries) > 0 {
+				bodyBytes += 2
+			}
 			entries = append(entries, entry)
+			bodyBytes += len(entry)
 		}
 	}
+	if budget < 1 {
+		budget = 1
+	}
+	maxBytes := budget * 4
 	omitted := 0
-	for len(entries) > 1 && estimateTextTokens(strings.Join(entries, "\n\n")) > budget {
+	for len(entries) > 1 {
+		prefix := compactionOmissionPrefix(omitted)
+		if len(prefix)+bodyBytes <= maxBytes {
+			break
+		}
+		bodyBytes -= len(entries[0]) + 2
 		entries = entries[1:]
 		omitted++
 	}
-	prefix := ""
-	if omitted > 0 {
-		suffix := ""
-		if omitted != 1 {
-			suffix = "s"
+	prefix := compactionOmissionPrefix(omitted)
+	body := strings.Join(entries, "\n\n")
+	if len(prefix)+len(body) > maxBytes {
+		available := maxBytes - len(prefix)
+		if available <= 0 {
+			// A tiny budget may not fit the omission marker itself.
+			prefix = ""
+			available = maxBytes
 		}
-		prefix = fmt.Sprintf("[%d older message%s omitted]\n\n", omitted, suffix)
+		body = clipCompactionTranscript(body, available)
 	}
-	return prefix + strings.Join(entries, "\n\n")
+	return prefix + body
+}
+
+func compactionOmissionPrefix(omitted int) string {
+	if omitted <= 0 {
+		return ""
+	}
+	suffix := ""
+	if omitted != 1 {
+		suffix = "s"
+	}
+	return fmt.Sprintf("[%d older message%s omitted]\n\n", omitted, suffix)
+}
+
+// clipCompactionTranscript trims the middle of an oversized transcript so both
+// ends survive within maxBytes.
+func clipCompactionTranscript(body string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(body) <= maxBytes {
+		return body
+	}
+	const marker = "\n[... transcript clipped ...]\n"
+	if maxBytes <= len(marker) {
+		end := maxBytes
+		for end > 0 && !utf8.RuneStart(body[end]) {
+			end--
+		}
+		return body[:end]
+	}
+	remaining := maxBytes - len(marker)
+	head := remaining / 2
+	for head > 0 && !utf8.RuneStart(body[head]) {
+		head--
+	}
+	tail := len(body) - remaining + head
+	for tail < len(body) && !utf8.RuneStart(body[tail]) {
+		tail++
+	}
+	return body[:head] + marker + body[tail:]
 }
 
 func compactionTranscriptEntry(message llm.Message) string {
@@ -618,6 +739,9 @@ func compactionTranscriptEntry(message llm.Message) string {
 		if text := strings.TrimSpace(message.Content); text != "" {
 			parts = append(parts, "[User]: "+clipCompactionText(text))
 		}
+		for _, appendText := range compactionPromptAppendTexts(message) {
+			parts = append(parts, "[User prompt append]: "+clipCompactionText(appendText))
+		}
 		if len(message.Attachments) > 0 {
 			parts = append(parts, fmt.Sprintf("[User attachments]: %d file(s)", len(message.Attachments)))
 		}
@@ -626,14 +750,41 @@ func compactionTranscriptEntry(message llm.Message) string {
 			parts = append(parts, "[Assistant]: "+clipCompactionText(text))
 		}
 		for _, call := range message.ToolCalls {
-			parts = append(parts, "[Assistant tool call]: "+call.Function.Name+"("+clipCompactionText(call.Function.Arguments)+")")
+			label := "[Assistant tool call]"
+			if call.ID != "" {
+				label = "[Assistant tool call " + call.ID + "]"
+			}
+			parts = append(parts, label+": "+call.Function.Name+"("+clipCompactionText(call.Function.Arguments)+")")
 		}
 	case "tool":
 		if text := strings.TrimSpace(message.Content); text != "" {
-			parts = append(parts, "[Tool result]: "+clipCompactionText(text))
+			label := "[Tool result]"
+			if message.ToolCallID != "" {
+				label = "[Tool result " + message.ToolCallID + "]"
+			}
+			parts = append(parts, label+": "+clipCompactionText(text))
 		}
 	}
 	return strings.Join(parts, "\n")
+}
+
+// compactionPromptAppendTexts returns nonempty appends that are not already
+// present at the end of Content. Prepared completion messages fold appends into
+// Content but keep the snapshot, so this avoids serializing them twice.
+func compactionPromptAppendTexts(message llm.Message) []string {
+	if len(message.PromptAppendTexts) == 0 {
+		return nil
+	}
+	if strings.HasSuffix(message.Content, "\n\n"+strings.Join(message.PromptAppendTexts, "\n\n")) {
+		return nil
+	}
+	appends := make([]string, 0, len(message.PromptAppendTexts))
+	for _, text := range message.PromptAppendTexts {
+		if strings.TrimSpace(text) != "" {
+			appends = append(appends, text)
+		}
+	}
+	return appends
 }
 
 func latestUserIndex(messages []llm.Message) int {
@@ -840,7 +991,7 @@ func precomputeCompaction(ctx context.Context, database *sql.DB, chatID int64, p
 	precomputedMu.Lock()
 	generation := precomputedGeneration[key]
 	precomputedMu.Unlock()
-	summary, keepID, _, _, _, _, usage, err := summarizeConversation(ctx, provider, model, summaryModel, messages, outbound, compaction, found, overhead, settings)
+	summary, keepID, _, _, _, _, usage, err := summarizeConversation(ctx, provider, model, summaryModel, messages, compaction, found, overhead, settings)
 	if err != nil {
 		return
 	}

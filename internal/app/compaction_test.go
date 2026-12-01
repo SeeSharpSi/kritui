@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -1176,4 +1177,376 @@ func TestAutomaticCompactionDiscoversProviderWindowOnDemand(t *testing.T) {
 	if modelsRequests == 0 {
 		t.Fatal("provider /models was not queried")
 	}
+}
+
+type compactionSummaryCapture struct {
+	mu       sync.Mutex
+	requests [][]llm.Message
+	summary  string
+}
+
+func (capture *compactionSummaryCapture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "read summary request", http.StatusBadRequest)
+		return
+	}
+	var request struct {
+		Messages []llm.Message `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &request); err != nil {
+		http.Error(w, "decode summary request", http.StatusBadRequest)
+		return
+	}
+	capture.mu.Lock()
+	capture.requests = append(capture.requests, request.Messages)
+	capture.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"id": "compaction-summary", "model": "main-model",
+		"choices": []map[string]any{{
+			"message":       map[string]any{"role": "assistant", "content": capture.summary},
+			"finish_reason": "stop",
+		}},
+		"usage": map[string]int{"prompt_tokens": 41, "completion_tokens": 9, "total_tokens": 50},
+	})
+}
+
+func (capture *compactionSummaryCapture) requestsSnapshot() [][]llm.Message {
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	return slices.Clone(capture.requests)
+}
+
+func newCompactionSummaryServer(t *testing.T, summary string) (*httptest.Server, *compactionSummaryCapture) {
+	t.Helper()
+	capture := &compactionSummaryCapture{summary: summary}
+	server := httptest.NewServer(capture)
+	t.Cleanup(server.Close)
+	return server, capture
+}
+
+func insertCompactionMessage(t *testing.T, database *sql.DB, chatID int64, position int, role, content, toolCallID string) int64 {
+	t.Helper()
+	var callID any
+	if toolCallID != "" {
+		callID = toolCallID
+	}
+	result, err := database.Exec(`
+		INSERT INTO messages (chat_id, position, role, content, tool_call_id)
+		VALUES (?, ?, ?, ?, ?)
+	`, chatID, position, role, content, callID)
+	if err != nil {
+		t.Fatalf("insert compaction message %d: %v", position, err)
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		t.Fatalf("get compaction message %d ID: %v", position, err)
+	}
+	return id
+}
+
+func insertCompactionToolCall(t *testing.T, database *sql.DB, messageID int64, callID, name, arguments string) {
+	t.Helper()
+	if _, err := database.Exec(`
+		INSERT INTO message_tool_calls (message_id, position, call_id, call_type, function_name, arguments)
+		VALUES (?, 0, ?, 'function', ?, ?)
+	`, messageID, callID, name, arguments); err != nil {
+		t.Fatalf("insert compaction tool call %q: %v", callID, err)
+	}
+}
+
+// requirePlainCompactionSummaryRequest checks that the summary provider gets a
+// system prompt followed by plain user text, never structured conversation
+// turns with tool calls or tool results.
+func requirePlainCompactionSummaryRequest(t *testing.T, messages []llm.Message) string {
+	t.Helper()
+	if len(messages) < 2 {
+		t.Fatalf("summary request messages = %d, want a system prompt and a user transcript", len(messages))
+	}
+	if messages[0].Role != "system" {
+		t.Errorf("summary request first role = %q, want system", messages[0].Role)
+	}
+	var transcript strings.Builder
+	for index, message := range messages {
+		if index > 0 && message.Role != "user" {
+			t.Errorf("summary request message %d role = %q, want user transcript text", index, message.Role)
+		}
+		if len(message.ToolCalls) > 0 {
+			t.Errorf("summary request message %d carries %d raw tool call(s)", index, len(message.ToolCalls))
+		}
+		if message.ToolCallID != "" {
+			t.Errorf("summary request message %d carries raw tool result %q", index, message.ToolCallID)
+		}
+		transcript.WriteString(message.Content)
+		transcript.WriteByte('\n')
+	}
+	return transcript.String()
+}
+
+// requireCompactedOutbound checks the checkpoint plus verbatim retained tail.
+func requireCompactedOutbound(t *testing.T, outcome compactionOutcome, summary string, retained ...string) string {
+	t.Helper()
+	if !outcome.created {
+		t.Fatal("compaction did not create a checkpoint")
+	}
+	if len(outcome.messages) == 0 {
+		t.Fatal("compacted outbound has no messages")
+	}
+	checkpoint := outcome.messages[0]
+	if checkpoint.Role != "user" || !strings.Contains(checkpoint.Content, "<conversation-checkpoint>") {
+		t.Fatalf("outbound checkpoint message = %#v", checkpoint)
+	}
+	requireContains(t, checkpoint.Content, summary)
+
+	found := make([]bool, len(retained))
+	var outbound strings.Builder
+	for _, message := range outcome.messages {
+		outbound.WriteString(message.Content)
+		outbound.WriteByte('\n')
+		for index, want := range retained {
+			if message.Content == want {
+				found[index] = true
+			}
+		}
+	}
+	for index, want := range retained {
+		if !found[index] {
+			t.Errorf("outbound history lost retained message %q", want)
+		}
+	}
+	return outbound.String()
+}
+
+func TestCompactionSummaryRequestUsesPlainTranscript(t *testing.T) {
+	const summaryText = "## Objective\nFinish the compaction transcript fix."
+	const (
+		olderUser              = "compaction-older-user-marker"
+		olderAssistant         = "compaction-older-assistant-marker"
+		olderToolResult        = "compaction-older-tool-result-marker"
+		olderClosingAssistant  = "compaction-older-closing-assistant-marker"
+		retainedUser           = "compaction-retained-user-marker"
+		retainedAssistant      = "compaction-retained-assistant-marker"
+		previousSummary        = "compaction-previous-checkpoint-marker"
+		previousOlderUser      = "compaction-previous-older-user-marker"
+		previousOlderAssistant = "compaction-previous-older-assistant-marker"
+		previousKeptUser       = "compaction-previous-kept-user-marker"
+		previousKeptAssistant  = "compaction-previous-kept-assistant-marker"
+		previousToolResult     = "compaction-previous-tool-result-marker"
+	)
+
+	t.Run("without previous checkpoint", func(t *testing.T) {
+		database := openTestDatabase(t)
+		seedCurrentChat(t, database, 1)
+		insertCompactionMessage(t, database, 1, 0, "user", olderUser, "")
+		toolCallMessageID := insertCompactionMessage(t, database, 1, 1, "assistant", olderAssistant, "")
+		insertCompactionToolCall(t, database, toolCallMessageID, "call-old", "lookup", `{"key":"old"}`)
+		insertCompactionMessage(t, database, 1, 2, "tool", olderToolResult, "call-old")
+		insertCompactionMessage(t, database, 1, 3, "assistant", olderClosingAssistant, "")
+		insertCompactionMessage(t, database, 1, 4, "user", retainedUser, "")
+		insertCompactionMessage(t, database, 1, 5, "assistant", retainedAssistant, "")
+		snapshot, err := kritui_db.GetMessageSnapshot(context.Background(), database, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server, capture := newCompactionSummaryServer(t, summaryText)
+		provider := providerEntry{ID: kritui_db.EnvProviderID, Endpoint: server.URL + "/v1/chat/completions", APIKey: "test-key"}
+		outcome, err := maybeCompactChat(context.Background(), database, 1, provider, "main-model", snapshot.Messages, true, 0)
+		if err != nil {
+			t.Fatalf("compact chat: %v", err)
+		}
+		requests := capture.requestsSnapshot()
+		if len(requests) == 0 {
+			t.Fatal("summary provider received no request")
+		}
+		transcript := requirePlainCompactionSummaryRequest(t, requests[0])
+		for _, want := range []string{olderUser, olderAssistant, olderToolResult, olderClosingAssistant} {
+			requireContains(t, transcript, want)
+		}
+		requireNotContains(t, transcript, retainedUser, retainedAssistant)
+
+		outbound := requireCompactedOutbound(t, outcome, summaryText, retainedUser, retainedAssistant)
+		requireNotContains(t, outbound, olderUser, olderAssistant, olderToolResult)
+	})
+
+	t.Run("with previous checkpoint", func(t *testing.T) {
+		database := openTestDatabase(t)
+		seedCurrentChat(t, database, 1)
+		insertCompactionMessage(t, database, 1, 0, "user", previousOlderUser, "")
+		insertCompactionMessage(t, database, 1, 1, "assistant", previousOlderAssistant, "")
+		previousKeepID := insertCompactionMessage(t, database, 1, 2, "user", previousKeptUser, "")
+		toolCallMessageID := insertCompactionMessage(t, database, 1, 3, "assistant", previousKeptAssistant, "")
+		insertCompactionToolCall(t, database, toolCallMessageID, "call-previous", "lookup", `{"key":"previous"}`)
+		insertCompactionMessage(t, database, 1, 4, "tool", previousToolResult, "call-previous")
+		if _, err := kritui_db.CreateChatCompaction(context.Background(), database, 1, kritui_db.EnvProviderID, "main-model",
+			previousSummary, previousKeepID, kritui_db.ChatCompactionUsage{InputTokens: 11, OutputTokens: 3}); err != nil {
+			t.Fatalf("store previous checkpoint: %v", err)
+		}
+		retainedUserID := insertCompactionMessage(t, database, 1, 5, "user", retainedUser, "")
+		insertCompactionMessage(t, database, 1, 6, "assistant", retainedAssistant, "")
+		snapshot, err := kritui_db.GetMessageSnapshot(context.Background(), database, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server, capture := newCompactionSummaryServer(t, summaryText)
+		provider := providerEntry{ID: kritui_db.EnvProviderID, Endpoint: server.URL + "/v1/chat/completions", APIKey: "test-key"}
+		outcome, err := maybeCompactChat(context.Background(), database, 1, provider, "main-model", snapshot.Messages, true, 0)
+		if err != nil {
+			t.Fatalf("update checkpoint: %v", err)
+		}
+		requests := capture.requestsSnapshot()
+		if len(requests) == 0 {
+			t.Fatal("summary provider received no request")
+		}
+		transcript := requirePlainCompactionSummaryRequest(t, requests[0])
+		for _, want := range []string{previousSummary, previousKeptUser, previousKeptAssistant, previousToolResult} {
+			requireContains(t, transcript, want)
+		}
+		requireNotContains(t, transcript, previousOlderUser, previousOlderAssistant, retainedUser, retainedAssistant)
+		if outcome.compaction.KeepMessageID != retainedUserID {
+			t.Errorf("new checkpoint keeps message %d, want retained user %d", outcome.compaction.KeepMessageID, retainedUserID)
+		}
+
+		outbound := requireCompactedOutbound(t, outcome, summaryText, retainedUser, retainedAssistant)
+		requireNotContains(t, outbound, previousSummary, previousKeptUser, previousKeptAssistant, previousToolResult)
+	})
+}
+
+func TestCompactionSummaryRetriesContextOverflowWithSmallerInput(t *testing.T) {
+	database := openTestDatabase(t)
+	seedCurrentChat(t, database, 1)
+	for index := 0; index < 20; index++ {
+		role := "user"
+		if index%2 == 1 {
+			role = "assistant"
+		}
+		content := fmt.Sprintf("compaction-overflow-%02d %s", index, strings.Repeat("word ", 180))
+		insertCompactionMessage(t, database, 1, index, role, content, "")
+	}
+	const (
+		retained     = "compaction-overflow-retained-question"
+		summaryText  = "## Objective\nRecover from summary overflow."
+		requestLimit = 2500
+	)
+	insertCompactionMessage(t, database, 1, 20, "user", retained, "")
+	snapshot, err := kritui_db.GetMessageSnapshot(context.Background(), database, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var requestSizes []int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "read summary request", http.StatusBadRequest)
+			return
+		}
+		var request struct {
+			Messages []llm.Message `json:"messages"`
+		}
+		if err := json.Unmarshal(body, &request); err != nil {
+			http.Error(w, "decode summary request", http.StatusBadRequest)
+			return
+		}
+		size := 0
+		for _, message := range request.Messages {
+			size += estimateTextTokens(message.Content)
+		}
+		mu.Lock()
+		requestSizes = append(requestSizes, size)
+		mu.Unlock()
+		if size > requestLimit {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprintf(w, `{"error":{"message":"request (%d tokens) exceeds the available context size (%d tokens), try increasing it.","type":"invalid_request_error"}}`, size, requestLimit)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": "compaction-summary", "model": "main-model",
+			"choices": []map[string]any{{
+				"message":       map[string]any{"role": "assistant", "content": summaryText},
+				"finish_reason": "stop",
+			}},
+		})
+	}))
+	defer server.Close()
+	provider := providerEntry{ID: kritui_db.EnvProviderID, Endpoint: server.URL + "/v1/chat/completions", APIKey: "test-key"}
+	rememberContextWindow(provider, "main-model", 4000)
+	outcome, err := maybeCompactChat(context.Background(), database, 1, provider, "main-model", snapshot.Messages, true, 0)
+	if err != nil {
+		t.Fatalf("compaction did not recover from context overflow: %v", err)
+	}
+	mu.Lock()
+	sizes := slices.Clone(requestSizes)
+	mu.Unlock()
+	if len(sizes) < 2 {
+		t.Fatalf("summary requests = %v, want an overflow retry", sizes)
+	}
+	if sizes[0] <= requestLimit {
+		t.Fatalf("initial summary request size = %d, want above the %d-token limit", sizes[0], requestLimit)
+	}
+	if sizes[1] >= sizes[0] {
+		t.Fatalf("overflow retry size = %d, initial = %d; want smaller input", sizes[1], sizes[0])
+	}
+	if sizes[1] > requestLimit {
+		t.Fatalf("overflow retry size = %d, want at most %d", sizes[1], requestLimit)
+	}
+	requireCompactedOutbound(t, outcome, summaryText, retained)
+}
+
+func TestCompactionSummaryKeepsUsableUnstructuredResult(t *testing.T) {
+	database := openTestDatabase(t)
+	seedCurrentChat(t, database, 1)
+	const (
+		olderUser         = "compaction-unstructured-older-user"
+		olderAssistant    = "compaction-unstructured-older-assistant"
+		retainedUser      = "compaction-unstructured-retained-user"
+		retainedAssistant = "compaction-unstructured-retained-assistant"
+		usableSummary     = "Objective: finish the migration and keep the current state."
+	)
+	insertCompactionMessage(t, database, 1, 0, "user", olderUser, "")
+	insertCompactionMessage(t, database, 1, 1, "assistant", olderAssistant, "")
+	insertCompactionMessage(t, database, 1, 2, "user", retainedUser, "")
+	insertCompactionMessage(t, database, 1, 3, "assistant", retainedAssistant, "")
+	snapshot, err := kritui_db.GetMessageSnapshot(context.Background(), database, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests++
+		request := requests
+		mu.Unlock()
+		content := usableSummary
+		if request > 1 {
+			// A correction retry that is only an empty fenced block must not
+			// replace a summary that the provider already made usable.
+			content = "```\n```"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": "compaction-summary", "model": "main-model",
+			"choices": []map[string]any{{
+				"message":       map[string]any{"role": "assistant", "content": content},
+				"finish_reason": "stop",
+			}},
+		})
+	}))
+	defer server.Close()
+	provider := providerEntry{ID: kritui_db.EnvProviderID, Endpoint: server.URL + "/v1/chat/completions", APIKey: "test-key"}
+	outcome, err := maybeCompactChat(context.Background(), database, 1, provider, "main-model", snapshot.Messages, true, 0)
+	if err != nil {
+		t.Fatalf("compaction discarded a usable unstructured summary: %v", err)
+	}
+	if !outcome.created {
+		t.Fatal("compaction did not create a checkpoint")
+	}
+	requireContains(t, outcome.compaction.Summary, "finish the migration")
+	outbound := requireCompactedOutbound(t, outcome, "finish the migration", retainedUser, retainedAssistant)
+	requireNotContains(t, outbound, olderUser, olderAssistant)
 }
