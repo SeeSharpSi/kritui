@@ -2296,7 +2296,7 @@ main {
                 align-items: center;
                 width: fit-content;
                 max-width: 100%;
-                padding: .3rem .55rem;
+                padding: .15rem .55rem;
                 border-left: 2px solid color-mix(in srgb, var(--color-border-strong) 55%, var(--color-border));
                 background: color-mix(in srgb, var(--color-surface-muted) 45%, transparent);
                 color: var(--color-text-muted);
@@ -3270,12 +3270,6 @@ main {
         .chat-empty-completion {
             display: grid;
         }
-    }
-}
-
-@media (pointer: coarse) {
-    main .chat .completed-tool-calls > summary {
-        min-height: 44px;
     }
 }
 
