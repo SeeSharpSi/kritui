@@ -536,7 +536,8 @@ func chatStateHandler(database *sql.DB, toolCalls *toolCallStore) http.HandlerFu
 
 		var snapshot bytes.Buffer
 		chat := strconv.FormatInt(chatID, 10)
-		if err := templates.ChatStateSnapshot(chat, messages, inbox, completion.requestID, model, tools, active, interrupted).Render(r.Context(), &snapshot); err != nil {
+		compactionView := latestCompactionForDisplay(r.Context(), database, chatID)
+		if err := templates.ChatStateSnapshot(chat, messages, inbox, compactionView, completion.requestID, model, tools, active, interrupted).Render(r.Context(), &snapshot); err != nil {
 			log.Printf("render chat state snapshot: %v", err)
 			renderPageError(w, r, http.StatusInternalServerError, "Failed to render chat state.")
 			return

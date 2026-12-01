@@ -78,7 +78,8 @@ func admitPrompt(ctx context.Context, database *sql.DB, registry *tools.Registry
 			if err != nil {
 				return promptAdmission{}, err
 			}
-			tracker.present(renderCompletionFragment(ctx, templates.ActiveCompletionResult(request.chat, messages, items)))
+			tracker.present(renderCompletionFragment(ctx, templates.ActiveCompletionResult(request.chat, messages, items,
+				latestCompactionForDisplay(ctx, database, request.chatID))))
 		}
 		return admission, nil
 	}
@@ -171,7 +172,8 @@ func runMessageCompletion(ctx context.Context, database *sql.DB, registry *tools
 			defer store.workMu.Unlock()
 			messages, _ := kritui_db.GetMessages(ctx, database, request.chatID)
 			inbox, _ := kritui_db.GetInbox(ctx, database, request.chatID)
-			store.finish(requestID, renderCompletionFragment(ctx, templates.CompletionResult(request.chat, messages, inbox))+terminal)
+			store.finish(requestID, renderCompletionFragment(ctx, templates.CompletionResult(request.chat, messages, inbox,
+				latestCompactionForDisplay(ctx, database, request.chatID)))+terminal)
 		}
 	}()
 	if err := kritui_db.SetCompletionState(ctx, database, request.chatID, kritui_db.CompletionState{Pending: true, Model: request.model, ProviderID: request.providerID, Tools: request.toolNames, ReasoningEffort: request.reasoningEffort}); err != nil {
@@ -198,7 +200,8 @@ func runMessageCompletion(ctx context.Context, database *sql.DB, registry *tools
 		if len(next.Delivered) == 0 {
 			err = kritui_db.SetCompletionState(ctx, database, request.chatID, kritui_db.CompletionState{Pending: false, Model: request.model, ProviderID: request.providerID, Tools: request.toolNames, ReasoningEffort: request.reasoningEffort})
 			if err == nil {
-				store.finish(requestID, renderCompletionFragment(ctx, templates.CompletionResult(request.chat, next.Snapshot.Messages, nil)))
+				store.finish(requestID, renderCompletionFragment(ctx, templates.CompletionResult(request.chat, next.Snapshot.Messages, nil,
+					latestCompactionForDisplay(ctx, database, request.chatID))))
 				settled = true
 			}
 			store.workMu.Unlock()
@@ -223,7 +226,8 @@ func runMessageCompletion(ctx context.Context, database *sql.DB, registry *tools
 			inbox, inboxErr := kritui_db.GetInbox(ctx, database, request.chatID)
 			err = inboxErr
 			if err == nil {
-				tracker.presentCheckpoint(ctx, request.chat, next.Snapshot.Messages, inbox)
+				tracker.presentCheckpoint(ctx, request.chat, next.Snapshot.Messages, inbox,
+					latestCompactionForDisplay(ctx, database, request.chatID))
 			}
 		}
 		store.workMu.Unlock()
@@ -292,7 +296,8 @@ func inboxMutationHandler(database *sql.DB, registry *tools.Registry, store *too
 			w.Header().Set("HX-Retarget", "#messages")
 			w.Header().Set("HX-Reswap", "beforeend")
 			_ = templates.ClearCompletionErrors().Render(r.Context(), w)
-			_ = templates.ActiveCompletionResult(resumed.request.chat, resumed.snapshot.Messages, items).Render(r.Context(), w)
+			_ = templates.ActiveCompletionResult(resumed.request.chat, resumed.snapshot.Messages, items,
+				latestCompactionForDisplay(r.Context(), database, chatID)).Render(r.Context(), w)
 			_ = templates.CompletionWithHistory(resumed.request.chat, resumed.requestID, resumed.request.model, resumed.request.toolNames, false, resumed.snapshot.Messages).Render(r.Context(), w)
 			return
 		}
@@ -300,7 +305,8 @@ func inboxMutationHandler(database *sql.DB, registry *tools.Registry, store *too
 			if tracker, exists := store.getForUser(kritui_db.UserID(r.Context()), active.requestID); exists {
 				messages, err := kritui_db.GetMessages(r.Context(), database, chatID)
 				if err == nil {
-					tracker.present(renderCompletionFragment(r.Context(), templates.ActiveCompletionResult(strconv.FormatInt(chatID, 10), messages, items)))
+					tracker.present(renderCompletionFragment(r.Context(), templates.ActiveCompletionResult(strconv.FormatInt(chatID, 10), messages, items,
+						latestCompactionForDisplay(r.Context(), database, chatID))))
 				}
 			}
 		}
@@ -347,7 +353,8 @@ func inboxResumeHandler(database *sql.DB, registry *tools.Registry, store *toolC
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		items, _ := kritui_db.GetInbox(r.Context(), database, chatID)
 		_ = templates.ClearCompletionErrors().Render(r.Context(), w)
-		_ = templates.ActiveCompletionResult(resumed.request.chat, resumed.snapshot.Messages, items).Render(r.Context(), w)
+		_ = templates.ActiveCompletionResult(resumed.request.chat, resumed.snapshot.Messages, items,
+			latestCompactionForDisplay(r.Context(), database, chatID)).Render(r.Context(), w)
 		_ = templates.CompletionWithHistory(resumed.request.chat, resumed.requestID, resumed.request.model, resumed.request.toolNames, false, resumed.snapshot.Messages).Render(r.Context(), w)
 	}
 }

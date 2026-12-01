@@ -21,12 +21,11 @@ templ MessageList(chatID string, messages []llm.Message, outOfBand bool, compact
 		}
 	>
 		if compaction != nil {
-			@CompactionEvent(*compaction)
 			<template id="compaction-event-template">@CompactionEvent(*compaction)</template>
 		}
 		<div id="messages" class="message-thread">
 			<div id="message-history">
-				@Messages(chatID, messages...)
+				@MessagesWithCompaction(chatID, compaction, messages...)
 			</div>
 			{ children... }
 		</div>
@@ -84,13 +83,13 @@ func formatCompactionTokens(value int) string {
 
 // ChatStateSnapshot is fetched outside htmx's request lifecycle, then processed
 // by the client. Keep both fragments in the same shape used by completion SSE.
-templ ChatStateSnapshot(chatID string, messages []llm.Message, items []kritui_db.InboxItem, requestID string, model string, tools []string, active bool, interrupted bool) {
+templ ChatStateSnapshot(chatID string, messages []llm.Message, items []kritui_db.InboxItem, compaction *kritui_db.ChatCompaction, requestID string, model string, tools []string, active bool, interrupted bool) {
 	<hx-partial hx-target="#messages" hx-swap="innerHTML">
 		<div id="message-history">
 		if active {
-			@Messages(chatID, ActiveCompletionView(messages).Messages...)
+			@MessagesWithCompaction(chatID, compaction, ActiveCompletionView(messages).Messages...)
 		} else {
-			@Messages(chatID, messages...)
+			@MessagesWithCompaction(chatID, compaction, messages...)
 		}
 		</div>
 		if active {

@@ -123,9 +123,9 @@ func (t *toolCallTracker) presentLocked(content string) {
 // presentCheckpoint atomically moves archived batches into the transcript and
 // keeps the entire unfinished tool chain in the expanded live list. Only the
 // completion worker calls this, after all tools in a batch have finished.
-func (t *toolCallTracker) presentCheckpoint(ctx context.Context, chat string, messages []llm.Message, items []kritui_db.InboxItem) {
+func (t *toolCallTracker) presentCheckpoint(ctx context.Context, chat string, messages []llm.Message, items []kritui_db.InboxItem, compaction *kritui_db.ChatCompaction) {
 	view := templates.ActiveCompletionView(messages)
-	content := renderCompletionFragment(ctx, templates.CompletionResult(chat, view.Messages, items))
+	content := renderCompletionFragment(ctx, templates.CompletionResult(chat, view.Messages, items, compaction))
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.calls = view.ToolCalls

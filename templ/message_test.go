@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/net/html"
 
+	kritui_db "seesharpsi/kritui/db"
 	"seesharpsi/kritui/llm"
 )
 
@@ -343,6 +344,38 @@ func TestFormatCompletionDuration(t *testing.T) {
 		if got := formatCompletionDuration(test.ms); got != test.want {
 			t.Errorf("formatCompletionDuration(%d) = %q, want %q", test.ms, got, test.want)
 		}
+	}
+}
+
+func TestMessagesPlaceCompactionAtRetainedBoundary(t *testing.T) {
+	call := func(id, name string) llm.ToolCall {
+		return llm.ToolCall{ID: id, Type: "function", Function: llm.FunctionCall{Name: name, Arguments: `{}`}}
+	}
+	messages := []llm.Message{
+		{ID: 1, Role: "user", Content: "question"},
+		{ID: 2, Role: "assistant", ToolCalls: []llm.ToolCall{call("call-old", "old-search")}},
+		{ID: 3, Role: "tool", ToolCallID: "call-old", Content: "old result"},
+		{ID: 4, Role: "assistant", ToolCalls: []llm.ToolCall{call("call-kept", "kept-search")}},
+		{ID: 5, Role: "tool", ToolCallID: "call-kept", Content: "kept result"},
+		{ID: 6, Role: "assistant", Model: "model", Content: "answer"},
+	}
+	compaction := kritui_db.ChatCompaction{KeepMessageID: 4, Summary: "## Objective\nkeep"}
+	var output bytes.Buffer
+	if err := MessagesWithCompaction("42", &compaction, messages...).Render(context.Background(), &output); err != nil {
+		t.Fatal(err)
+	}
+	markup := output.String()
+	oldIndex := strings.Index(markup, "call-old")
+	compactionIndex := strings.Index(markup, `class="compaction-event"`)
+	keptIndex := strings.Index(markup, "call-kept")
+	if oldIndex < 0 || compactionIndex < 0 || keptIndex < 0 {
+		t.Fatalf("markup missing old call, compaction event, or kept call: %s", markup)
+	}
+	if !(oldIndex < compactionIndex && compactionIndex < keptIndex) {
+		t.Fatalf("compaction event position = %d, want between old call %d and kept call %d", compactionIndex, oldIndex, keptIndex)
+	}
+	if strings.Count(markup, `class="compaction-event"`) != 1 {
+		t.Fatalf("compaction event rendered %d times: %s", strings.Count(markup, `class="compaction-event"`), markup)
 	}
 }
 

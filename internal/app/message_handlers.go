@@ -228,7 +228,8 @@ func messageHandler(database *sql.DB, registry *tools.Registry, commandRegistry 
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if admission.requestID != "" {
 			_ = templates.ClearCompletionErrors().Render(r.Context(), w)
-			_ = templates.ActiveCompletionResult(request.chat, admission.messages, admission.inbox).Render(r.Context(), w)
+			_ = templates.ActiveCompletionResult(request.chat, admission.messages, admission.inbox,
+				latestCompactionForDisplay(r.Context(), database, request.chatID)).Render(r.Context(), w)
 			_ = templates.CompletionWithHistory(request.chat, admission.requestID, admission.model, admission.tools, false, admission.messages).Render(r.Context(), w)
 			if isInitialUserTurn(admission.messages) {
 				settings, titleErr := kritui_db.GetTitleGenerationSettings(r.Context(), database)
@@ -717,7 +718,8 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 		toolCalls.workMu.Lock()
 		defer toolCalls.workMu.Unlock()
 
-		changed, err := applyToolResultElisions(observerContext, database, request.chatID, &snapshot, results)
+		changed, err := applyToolResultElisions(observerContext, database, request.chatID, &snapshot,
+			storedStart-conversationStart, results)
 		if err != nil {
 			return err
 		}
@@ -728,7 +730,8 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 		if err != nil {
 			return fmt.Errorf("load inbox after tool result elision: %w", err)
 		}
-		tracker.presentCheckpoint(observerContext, request.chat, snapshot.Messages, inbox)
+		tracker.presentCheckpoint(observerContext, request.chat, snapshot.Messages, inbox,
+			latestCompactionForDisplay(observerContext, database, request.chatID))
 		return nil
 	})
 	conversation.SetRoundBoundary(func(boundaryContext context.Context, boundary llm.ConversationBoundary) (llm.ConversationInput, error) {
@@ -743,7 +746,8 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 		if err != nil {
 			return llm.ConversationInput{}, err
 		}
-		tracker.presentCheckpoint(boundaryContext, request.chat, snapshot.Messages, inbox)
+		tracker.presentCheckpoint(boundaryContext, request.chat, snapshot.Messages, inbox,
+			latestCompactionForDisplay(boundaryContext, database, request.chatID))
 		input := llm.ConversationInput{}
 		for _, item := range checkpoint.Delivered {
 			boundarySupport := modelInfo
@@ -849,13 +853,14 @@ type toolResultElisionUpdate struct {
 
 // applyToolResultElisions persists display-only elision flags reported by the
 // conversation and mirrors successful writes into the current snapshot. The
-// conversation index includes the leading system message, so stored history is
-// offset by one. Snapshot versions and digests are intentionally unchanged:
-// elision flags never affect provider payloads or conflict detection.
-func applyToolResultElisions(ctx context.Context, database *sql.DB, chatID int64, snapshot *kritui_db.MessageSnapshot, results []llm.ToolResultElision) (bool, error) {
+// conversation index includes the leading system message and may omit a
+// compacted prefix, so messageIndexOffset maps it back to stored history.
+// Snapshot versions and digests are intentionally unchanged: elision flags
+// never affect provider payloads or conflict detection.
+func applyToolResultElisions(ctx context.Context, database *sql.DB, chatID int64, snapshot *kritui_db.MessageSnapshot, messageIndexOffset int, results []llm.ToolResultElision) (bool, error) {
 	updates := make([]toolResultElisionUpdate, 0, len(results))
 	for _, result := range results {
-		messageIndex := result.MessageIndex - 1
+		messageIndex := result.MessageIndex - 1 + messageIndexOffset
 		if messageIndex < 0 || messageIndex >= len(snapshot.Messages) {
 			return false, fmt.Errorf("tool result elision references message %d outside conversation", result.MessageIndex)
 		}

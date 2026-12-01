@@ -148,9 +148,10 @@ func toolCallElisionTitle(call llm.ToolCall) string {
 
 // messageView is one UI block: combined tool-call rounds and/or a visible message.
 type messageView struct {
-	ToolCalls  []llm.ToolCall
-	ToolErrors map[string]string
-	Message    *llm.Message
+	ToolCalls     []llm.ToolCall
+	ToolErrors    map[string]string
+	Message       *llm.Message
+	CompactionGap bool
 }
 
 // messagesForView merges consecutive assistant tool-call rounds into one group,
@@ -158,6 +159,12 @@ type messageView struct {
 // from those rounds is summed onto the final answer, while its token count
 // stays the final request's context usage.
 func messagesForView(messages []llm.Message) []messageView {
+	return messagesForViewWithCompaction(messages, 0)
+}
+
+// messagesForViewWithCompaction splits the tool-call group where the retained
+// history begins so the compaction divider appears at its actual boundary.
+func messagesForViewWithCompaction(messages []llm.Message, compactedThrough int64) []messageView {
 	var views []messageView
 	var pending []llm.ToolCall
 	var pendingErrors map[string]string
@@ -188,6 +195,10 @@ func messagesForView(messages []llm.Message) []messageView {
 	}
 	for i := range messages {
 		message := &messages[i]
+		if compactedThrough > 0 && message.ID == compactedThrough {
+			flush()
+			views = append(views, messageView{CompactionGap: true})
+		}
 		switch {
 		case message.Role == "tool":
 			if toolError := llm.ToolErrorMessage(message.Content); toolError != "" {
@@ -219,31 +230,61 @@ func messagesForView(messages []llm.Message) []messageView {
 }
 
 templ Messages(chatID string, messages ...llm.Message) {
-	for _, view := range messagesForView(messages) {
-		@CompletedToolCalls(view.ToolCalls, view.ToolErrors)
-		if view.Message != nil {
-			if view.Message.Role == "user" {
-				@UserMessage(chatID, *view.Message)
-			} else {
-				<article class="message">
-					if view.Message.Role == "assistant" {
-						<strong>{ view.Message.Model }</strong>
-						if meta := messageModelMeta(*view.Message); meta != "" {
-							<span class="message-meta">
-								{ " · " }
-								@MessageModelMeta(chatID, *view.Message)
-							</span>
+	@messageViews(chatID, nil, messages)
+}
+
+templ MessagesWithCompaction(chatID string, compaction *kritui_db.ChatCompaction, messages ...llm.Message) {
+	@messageViews(chatID, compaction, messages)
+}
+
+templ messageViews(chatID string, compaction *kritui_db.ChatCompaction, messages []llm.Message) {
+	{{
+		views := messagesForView(messages)
+		if compaction != nil {
+			views = messagesForViewWithCompaction(messages, compaction.KeepMessageID)
+			placed := false
+			for _, view := range views {
+				if view.CompactionGap {
+					placed = true
+					break
+				}
+			}
+			if !placed {
+				views = append([]messageView{{CompactionGap: true}}, views...)
+			}
+		}
+	}}
+	for _, view := range views {
+		if view.CompactionGap {
+			if compaction != nil {
+				@CompactionEvent(*compaction)
+			}
+		} else {
+			@CompletedToolCalls(view.ToolCalls, view.ToolErrors)
+			if view.Message != nil {
+				if view.Message.Role == "user" {
+					@UserMessage(chatID, *view.Message)
+				} else {
+					<article class="message">
+						if view.Message.Role == "assistant" {
+							<strong>{ view.Message.Model }</strong>
+							if meta := messageModelMeta(*view.Message); meta != "" {
+								<span class="message-meta">
+									{ " · " }
+									@MessageModelMeta(chatID, *view.Message)
+								</span>
+							}
+							<div class="message-content markdown">
+								@markdown.Render(view.Message.Content)
+							</div>
+							if view.Message.ID > 0 && chatID != "" && len(view.Message.ToolCalls) == 0 {
+								@MessageShareActions(chatID, view.Message.ID, view.Message.Content, "")
+							}
+						} else {
+							<div class="message-content plain-text">{ view.Message.Content }</div>
 						}
-						<div class="message-content markdown">
-							@markdown.Render(view.Message.Content)
-						</div>
-						if view.Message.ID > 0 && chatID != "" && len(view.Message.ToolCalls) == 0 {
-							@MessageShareActions(chatID, view.Message.ID, view.Message.Content, "")
-						}
-					} else {
-						<div class="message-content plain-text">{ view.Message.Content }</div>
-					}
-				</article>
+					</article>
+				}
 			}
 		}
 	}
@@ -488,19 +529,19 @@ templ ChatTitleComplete() {
 	<div id="chat-title-request" hidden></div>
 }
 
-templ CompletionCheckpoint(chatID string, messages []llm.Message) {
+templ CompletionCheckpoint(chatID string, messages []llm.Message, compaction *kritui_db.ChatCompaction) {
 	<hx-partial hx-target="#message-history" hx-swap="innerHTML">
-		@Messages(chatID, messages...)
+		@MessagesWithCompaction(chatID, compaction, messages...)
 	</hx-partial>
 }
 
-templ CompletionResult(chatID string, messages []llm.Message, items []kritui_db.InboxItem) {
-	@CompletionCheckpoint(chatID, messages)
+templ CompletionResult(chatID string, messages []llm.Message, items []kritui_db.InboxItem, compaction *kritui_db.ChatCompaction) {
+	@CompletionCheckpoint(chatID, messages, compaction)
 	@InboxCheckpoint(chatID, items)
 }
 
-templ ActiveCompletionResult(chatID string, messages []llm.Message, items []kritui_db.InboxItem) {
-	@CompletionResult(chatID, ActiveCompletionView(messages).Messages, items)
+templ ActiveCompletionResult(chatID string, messages []llm.Message, items []kritui_db.InboxItem, compaction *kritui_db.ChatCompaction) {
+	@CompletionResult(chatID, ActiveCompletionView(messages).Messages, items, compaction)
 }
 
 templ InboxCheckpoint(chatID string, items []kritui_db.InboxItem) {
