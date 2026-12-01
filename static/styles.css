@@ -3782,16 +3782,18 @@ main {
     }
 }
 
+.thinking-indicator {
+    display: inline-flex;
+    align-items: center;
+}
+
 .thinking-indicator .braille-spinner {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    position: relative;
-    top: -.07em;
     width: .62em;
     height: 1em;
     margin-right: .4em;
-    vertical-align: middle;
 }
 
 .braille-spinner::before {

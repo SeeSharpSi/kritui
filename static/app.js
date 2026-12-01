@@ -2524,7 +2524,7 @@ document.addEventListener('click', (event) => {
     });
 });
 
-const keyboardViewport = { baseline: 0, timer: 0, orientationTimer: 0 };
+const keyboardViewport = { baseline: 0, timer: 0, orientationTimer: 0, inputFocused: false };
 
 function keyboardViewportHeight() {
     return window.visualViewport?.height ?? window.innerHeight;
@@ -2538,11 +2538,15 @@ function syncKeyboardViewport() {
     }
     document.documentElement.style.setProperty('--keyboard-height', `${height}px`);
     document.documentElement.style.setProperty('--keyboard-offset-top', `${viewport?.offsetTop ?? 0}px`);
-    document.documentElement.toggleAttribute('data-keyboard-open', keyboardViewport.baseline - height > 120);
+    // Browser chrome and page transitions also shrink the visual viewport. Only
+    // a focused text input should hide the controls row or move the shell.
+    const open = keyboardViewport.inputFocused && keyboardViewport.baseline - height > 120;
+    document.documentElement.toggleAttribute('data-keyboard-open', open);
 }
 
 function resetKeyboardViewport() {
     keyboardViewport.baseline = keyboardViewportHeight();
+    keyboardViewport.inputFocused = keyboardEditable(document.activeElement);
     syncKeyboardViewport();
 }
 
@@ -2551,19 +2555,27 @@ function handleKeyboardOrientation() {
     keyboardViewport.orientationTimer = window.setTimeout(resetKeyboardViewport, 300);
 }
 
+function keyboardEditable(target) {
+    return target instanceof Element && Boolean(target.closest(
+        'textarea, input:not([type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="reset"], [type="file"], [type="range"], [type="color"]), [contenteditable="true"]'
+    ));
+}
+
 function focusKeyboardInput(event) {
-    if (event.target?.id !== 'message') {
+    if (!keyboardEditable(event.target)) {
         return;
     }
+    keyboardViewport.inputFocused = true;
     syncKeyboardViewport();
     window.clearTimeout(keyboardViewport.timer);
     keyboardViewport.timer = window.setTimeout(syncKeyboardViewport, 400);
 }
 
 function blurKeyboardInput(event) {
-    if (event.target?.id !== 'message') {
+    if (!keyboardEditable(event.target)) {
         return;
     }
+    keyboardViewport.inputFocused = false;
     window.clearTimeout(keyboardViewport.timer);
     syncKeyboardViewport();
 }
@@ -2571,6 +2583,7 @@ function blurKeyboardInput(event) {
 keyboardViewport.baseline = keyboardViewportHeight();
 document.addEventListener('focusin', focusKeyboardInput);
 document.addEventListener('focusout', blurKeyboardInput);
+window.addEventListener('pageshow', resetKeyboardViewport);
 window.addEventListener('resize', syncKeyboardViewport, { passive: true });
 window.addEventListener('orientationchange', handleKeyboardOrientation, { passive: true });
 window.visualViewport?.addEventListener('resize', syncKeyboardViewport, { passive: true });
