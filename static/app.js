@@ -1394,7 +1394,7 @@ function initializeRollingNumber(host, target) {
             value: seed,
             locales: 'en-US',
             format: rollingNumberFormat(target),
-            duration: 700,
+            duration: host.closest('.completion-timer') ? 40 : 700,
         });
     } catch {
         host.textContent = target.text;
@@ -1446,6 +1446,7 @@ function scheduleRollingNumbers() {
 }
 
 function syncRollingNumbers() {
+    syncCompletionTimers();
     const hosts = new Set(document.querySelectorAll('[data-rolling-number]'));
     const liveKeys = new Set();
     for (const host of rollingNumberObserved) {
@@ -1458,6 +1459,7 @@ function syncRollingNumbers() {
         if (!hosts.has(host)) destroyRollingNumber(host);
     }
     hosts.forEach((host) => {
+        if (host.closest('.completion-timer')) return;
         const target = parseRollingTarget(host);
         if (!target) {
             if (rollingNumberStates.has(host)) destroyRollingNumber(host, false);
@@ -1500,6 +1502,67 @@ function syncRollingNumbers() {
         if (!liveKeys.has(key)) rollingNumberTargets.delete(key);
     }
 }
+
+const completionTimerStarts = new Map();
+let completionTimerTick = 0;
+
+// Timer values are already validated integers. Update their rolling digits
+// directly rather than rescanning the rest of the transcript on every tick.
+function renderElapsedNumber(host, value) {
+    const text = String(value);
+    const state = rollingNumberStates.get(host);
+    if (!state && host.getAttribute('data-rolling-number') === text && value === 0) return;
+    if (state?.target.text === text) return;
+    host.setAttribute('data-rolling-number', text);
+    const target = { text, value: BigInt(value), digits: 0 };
+    if (state) {
+        updateRollingNumber(host, state, target);
+    } else if (!matchMedia('(prefers-reduced-motion: reduce)').matches && rollingNumberVisible(host)) {
+        initializeRollingNumber(host, target);
+    } else if (host.textContent !== text) {
+        host.textContent = text;
+    }
+}
+
+function syncCompletionTimers() {
+    clearTimeout(completionTimerTick);
+    if (document.hidden) return;
+    const now = performance.now();
+    let delay = Infinity;
+    for (const article of document.querySelectorAll('.completion-active:not(.completion-failed)[id]')) {
+        const timer = article.querySelector('.completion-timer');
+        if (!timer) continue;
+        if (!completionTimerStarts.has(article.id)) {
+            completionTimerStarts.set(article.id, now);
+            if (completionTimerStarts.size > 16) {
+                completionTimerStarts.delete(completionTimerStarts.keys().next().value);
+            }
+        }
+        const elapsed = Math.floor(now - completionTimerStarts.get(article.id));
+        const seconds = Math.floor(elapsed / 1000);
+        const hoursField = timer.querySelector('[data-elapsed-hours]');
+        const minutesField = timer.querySelector('[data-elapsed-minutes]');
+        const unit = timer.querySelector('[data-elapsed-unit]');
+        const number = timer.querySelector(':scope > [data-rolling-number]');
+        if (!hoursField || !minutesField || !unit || !number) continue;
+        hoursField.hidden = seconds < 3600;
+        minutesField.hidden = seconds < 60;
+        if (!hoursField.hidden) renderElapsedNumber(hoursField.querySelector('[data-rolling-number]'), Math.floor(seconds / 3600));
+        if (!minutesField.hidden) renderElapsedNumber(minutesField.querySelector('[data-rolling-number]'), Math.floor(seconds / 60) % 60);
+        const suffix = elapsed < 1000 ? 'ms' : 's';
+        if (unit.textContent !== suffix) {
+            // Do not roll hundreds of milliseconds backwards into seconds.
+            destroyRollingNumber(number);
+            unit.textContent = suffix;
+        }
+        renderElapsedNumber(number, elapsed < 1000 ? elapsed : seconds % 60);
+        const interval = elapsed < 1000 ? 50 : 1000;
+        delay = Math.min(delay, interval - elapsed % interval);
+    }
+    if (Number.isFinite(delay)) completionTimerTick = setTimeout(syncCompletionTimers, Math.max(16, delay));
+}
+
+document.addEventListener('visibilitychange', syncCompletionTimers);
 
 function flushRollingNumbersForMotion() {
     if (!matchMedia('(prefers-reduced-motion: reduce)').matches) return;

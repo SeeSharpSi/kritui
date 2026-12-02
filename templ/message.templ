@@ -590,7 +590,19 @@ templ pendingCompletion(chatID string, requestID string, model string, tools []s
 			>
 				@ToolCalls(view.ToolCalls, "", view.ToolErrors)
 			</div>
-			<strong class="thinking-indicator"><span class="braille-spinner" aria-hidden="true"></span>{ model }</strong>
+			<div class="completion-timer" tabindex="0" role="timer" aria-live="off" aria-label={ "Waiting for " + model }>
+				<span data-elapsed-hours hidden>
+					@RollingNumberValue("0", 0, "")
+					<span class="completion-timer-unit">h</span>
+				</span>
+				<span data-elapsed-minutes hidden>
+					@RollingNumberValue("0", 0, "")
+					<span class="completion-timer-unit">m</span>
+				</span>
+				@RollingNumberValue("0", 0, "")
+				<span class="completion-timer-unit" data-elapsed-unit>ms</span>
+				<span class="completion-timer-tooltip" aria-hidden="true">{ model }</span>
+			</div>
 		</div>
 		<div class="completion-network-error" role="alert" hidden>
 			@CompletionErrorDetails("Failed to complete message. Check your connection and retry.", model)

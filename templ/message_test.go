@@ -460,3 +460,118 @@ func TestMessagesRenderCompletionDuration(t *testing.T) {
 		t.Errorf("visible meta = %v, want [12 tokens · 1m 01s]", got)
 	}
 }
+
+func htmlAttributeValue(node *html.Node, key string) string {
+	for _, attribute := range node.Attr {
+		if attribute.Key == key {
+			return attribute.Val
+		}
+	}
+	return ""
+}
+
+func htmlNodeHasAttribute(node *html.Node, key string) bool {
+	for _, attribute := range node.Attr {
+		if attribute.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+func findHTMLNode(node *html.Node, match func(*html.Node) bool) *html.Node {
+	if match(node) {
+		return node
+	}
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		if found := findHTMLNode(child, match); found != nil {
+			return found
+		}
+	}
+	return nil
+}
+
+func TestActiveCompletionTimerReplacesThinkingIndicator(t *testing.T) {
+	const model = "active-model"
+	var output bytes.Buffer
+	if err := ActiveCompletion("42", "request-1", model, nil).Render(context.Background(), &output); err != nil {
+		t.Fatal(err)
+	}
+	markup := output.String()
+	for _, unwanted := range []string{"thinking-indicator", "braille-spinner"} {
+		if strings.Contains(markup, unwanted) {
+			t.Fatalf("active completion still renders %q: %s", unwanted, markup)
+		}
+	}
+
+	document, err := html.Parse(strings.NewReader(markup))
+	if err != nil {
+		t.Fatal(err)
+	}
+	byClass := func(class string) func(*html.Node) bool {
+		return func(node *html.Node) bool {
+			return node.Type == html.ElementNode && strings.Contains(" "+htmlAttributeValue(node, "class")+" ", " "+class+" ")
+		}
+	}
+	timer := findHTMLNode(document, byClass("completion-timer"))
+	if timer == nil {
+		t.Fatalf("active completion missing completion timer: %s", markup)
+	}
+	if got := htmlAttributeValue(timer, "tabindex"); got != "0" {
+		t.Errorf("timer tabindex = %q, want 0", got)
+	}
+	if got := htmlAttributeValue(timer, "aria-live"); got != "off" {
+		t.Errorf("timer aria-live = %q, want off", got)
+	}
+	if label := htmlAttributeValue(timer, "aria-label"); !strings.Contains(label, model) {
+		t.Errorf("timer label %q does not name model %q", label, model)
+	}
+	if findHTMLNode(timer, byClass("braille-spinner")) != nil {
+		t.Errorf("timer still contains a braille spinner: %s", markup)
+	}
+
+	tooltip := findHTMLNode(timer, byClass("completion-timer-tooltip"))
+	if tooltip == nil {
+		t.Fatalf("timer missing model tooltip: %s", markup)
+	}
+	if got := strings.TrimSpace(htmlNodeText(tooltip)); got != model {
+		t.Errorf("tooltip text = %q, want %q", got, model)
+	}
+
+	unit := findHTMLNode(timer, func(node *html.Node) bool {
+		return node.Type == html.ElementNode && htmlNodeHasAttribute(node, "data-elapsed-unit")
+	})
+	if unit == nil {
+		t.Fatalf("timer missing data-elapsed-unit: %s", markup)
+	}
+	if got := strings.TrimSpace(htmlNodeText(unit)); got != "ms" {
+		t.Errorf("initial elapsed unit = %q, want ms", got)
+	}
+
+	for _, key := range []string{"data-elapsed-hours", "data-elapsed-minutes"} {
+		field := findHTMLNode(timer, func(node *html.Node) bool {
+			return node.Type == html.ElementNode && htmlNodeHasAttribute(node, key)
+		})
+		if field == nil {
+			t.Fatalf("timer missing %s field: %s", key, markup)
+		}
+		if !htmlNodeHasAttribute(field, "hidden") {
+			t.Errorf("%s field is initially visible", key)
+		}
+	}
+}
+
+func TestCompletedMessageKeepsModelLabelUnchanged(t *testing.T) {
+	message := llm.Message{ID: 7, Role: "assistant", Model: "finished-model", Content: "Finished"}
+	var output bytes.Buffer
+	if err := Messages("42", message).Render(context.Background(), &output); err != nil {
+		t.Fatal(err)
+	}
+	markup := output.String()
+	if !strings.Contains(markup, "<strong>finished-model</strong>") {
+		t.Errorf("finished model label changed: %s", markup)
+	}
+	if strings.Contains(markup, "completion-timer") || strings.Contains(markup, "braille-spinner") {
+		t.Errorf("finished message gained active timer or spinner markup: %s", markup)
+	}
+}
