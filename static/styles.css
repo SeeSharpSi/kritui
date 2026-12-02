@@ -2036,7 +2036,7 @@ main {
                 }
 
                 .tool-call-list:not(:empty)+.thinking-indicator {
-                    display: block;
+                    display: inline-flex;
                     margin-top: .45rem;
                 }
             }
