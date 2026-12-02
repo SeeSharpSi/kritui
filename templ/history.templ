@@ -20,9 +20,6 @@ templ MessageList(chatID string, messages []llm.Message, outOfBand bool, compact
 			hx-swap-oob="outerHTML"
 		}
 	>
-		if compaction != nil {
-			<template id="compaction-event-template">@CompactionEvent(*compaction)</template>
-		}
 		<div id="messages" class="message-thread">
 			<div id="message-history">
 				@MessagesWithCompaction(chatID, compaction, messages...)
@@ -46,7 +43,7 @@ templ MessageList(chatID string, messages []llm.Message, outOfBand bool, compact
 // CompactionEvent renders the OpenCode-style divider that replaces older
 // history in outbound requests. It is collapsed by default.
 templ CompactionEvent(compaction kritui_db.ChatCompaction) {
-	<details class="compaction-event" id="compaction-event" data-compaction-keep={ strconv.FormatInt(compaction.KeepMessageID, 10) }>
+	<details class="compaction-event" id="compaction-event">
 		<summary>
 			<span class="compaction-rule" aria-hidden="true"></span>
 			<span class="compaction-label">Context compacted
@@ -87,13 +84,13 @@ templ ChatStateSnapshot(chatID string, messages []llm.Message, items []kritui_db
 	<hx-partial hx-target="#messages" hx-swap="innerHTML">
 		<div id="message-history">
 		if active {
-			@MessagesWithCompaction(chatID, compaction, ActiveCompletionView(messages).Messages...)
+			@MessagesWithCompaction(chatID, compaction, ActiveCompletionView(messages, compaction).Messages...)
 		} else {
 			@MessagesWithCompaction(chatID, compaction, messages...)
 		}
 		</div>
 		if active {
-			@CompletionWithHistory(chatID, requestID, model, tools, false, messages)
+			@CompletionWithHistory(chatID, requestID, model, tools, false, messages, compaction)
 		} else if interrupted {
 			@CompletionError(chatID, "Completion was interrupted. Retry the completion.", model, tools)
 		}

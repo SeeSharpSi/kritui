@@ -3791,6 +3791,10 @@ main {
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    position: relative;
+    /* The dot cell has no ascender or descender ink to balance the label's
+       glyph box, so its painted center sits high; nudge it down optically. */
+    top: .07em;
     width: .62em;
     height: 1em;
     margin-right: .4em;
@@ -3813,6 +3817,26 @@ main {
         0.4em 1.2em 0 transparent;
     transform: translate(-0.2em, -0.6em);
     animation: request-overlay-square-spinner 820ms steps(1, end) infinite;
+}
+
+/* The static transform centers the full 2x4 dot cell, but each keyframe paints
+   only part of that cell. Add a frame-specific offset so the painted dots stay
+   optically centered inside the thinking indicator. */
+.thinking-indicator .braille-spinner::before {
+    animation:
+        request-overlay-square-spinner 820ms steps(1, end) infinite,
+        thinking-indicator-spinner-frame-center 820ms steps(1, end) infinite;
+}
+
+@keyframes thinking-indicator-spinner-frame-center {
+    0%, 10% { transform: translate(-0.2em, -0.2em); }
+    20% { transform: translate(-0.2em, -0.4em); }
+    30% { transform: translate(-0.4em, -0.4em); }
+    40% { transform: translate(-0.2em, -0.4em); }
+    50%, 60% { transform: translate(-0.2em, -0.6em); }
+    70% { transform: translate(-0.2em, -0.4em); }
+    80% { transform: translate(0, -0.4em); }
+    90% { transform: translate(-0.2em, -0.4em); }
 }
 
 @keyframes request-overlay-square-spinner {

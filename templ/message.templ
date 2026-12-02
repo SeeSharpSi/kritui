@@ -162,8 +162,8 @@ func messagesForView(messages []llm.Message) []messageView {
 	return messagesForViewWithCompaction(messages, 0)
 }
 
-// messagesForViewWithCompaction splits the tool-call group where the retained
-// history begins so the compaction divider appears at its actual boundary.
+// messagesForViewWithCompaction splits the tool-call group after the last
+// message present when compaction happened, not at the start of the kept tail.
 func messagesForViewWithCompaction(messages []llm.Message, compactedThrough int64) []messageView {
 	var views []messageView
 	var pending []llm.ToolCall
@@ -195,10 +195,6 @@ func messagesForViewWithCompaction(messages []llm.Message, compactedThrough int6
 	}
 	for i := range messages {
 		message := &messages[i]
-		if compactedThrough > 0 && message.ID == compactedThrough {
-			flush()
-			views = append(views, messageView{CompactionGap: true})
-		}
 		switch {
 		case message.Role == "tool":
 			if toolError := llm.ToolErrorMessage(message.Content); toolError != "" {
@@ -207,7 +203,6 @@ func messagesForViewWithCompaction(messages []llm.Message, compactedThrough int6
 				}
 				pendingErrors[message.ToolCallID] = toolError
 			}
-			continue
 		case message.Role == "assistant" && len(message.ToolCalls) > 0:
 			addCost(message)
 			pending = append(pending, message.ToolCalls...)
@@ -224,6 +219,10 @@ func messagesForViewWithCompaction(messages []llm.Message, compactedThrough int6
 			flush()
 			views = append(views, messageView{Message: message})
 		}
+		if compactedThrough > 0 && message.ID == compactedThrough {
+			flush()
+			views = append(views, messageView{CompactionGap: true})
+		}
 	}
 	flush()
 	return views
@@ -239,22 +238,12 @@ templ MessagesWithCompaction(chatID string, compaction *kritui_db.ChatCompaction
 
 templ messageViews(chatID string, compaction *kritui_db.ChatCompaction, messages []llm.Message) {
 	{{
-		views := messagesForView(messages)
+		var compactedThrough int64
 		if compaction != nil {
-			views = messagesForViewWithCompaction(messages, compaction.KeepMessageID)
-			placed := false
-			for _, view := range views {
-				if view.CompactionGap {
-					placed = true
-					break
-				}
-			}
-			if !placed {
-				views = append([]messageView{{CompactionGap: true}}, views...)
-			}
+			compactedThrough = compaction.LastMessageID
 		}
 	}}
-	for _, view := range views {
+	for _, view := range messagesForViewWithCompaction(messages, compactedThrough) {
 		if view.CompactionGap {
 			if compaction != nil {
 				@CompactionEvent(*compaction)
@@ -511,7 +500,7 @@ templ EditedSubmission(chatID string, requestID string, messages []llm.Message, 
 	<div id="message-history">
 		@Messages(chatID, messages...)
 	</div>
-	@CompletionWithHistory(chatID, requestID, model, tools, false, messages)
+	@CompletionWithHistory(chatID, requestID, model, tools, false, messages, nil)
 }
 
 templ ChatTitleRequest(chatID string) {
@@ -541,7 +530,7 @@ templ CompletionResult(chatID string, messages []llm.Message, items []kritui_db.
 }
 
 templ ActiveCompletionResult(chatID string, messages []llm.Message, items []kritui_db.InboxItem, compaction *kritui_db.ChatCompaction) {
-	@CompletionResult(chatID, ActiveCompletionView(messages).Messages, items, compaction)
+	@CompletionResult(chatID, ActiveCompletionView(messages, compaction).Messages, items, compaction)
 }
 
 templ InboxCheckpoint(chatID string, items []kritui_db.InboxItem) {
@@ -562,8 +551,8 @@ templ ActiveCompletion(chatID string, requestID string, model string, tools []st
 	@pendingCompletion(chatID, requestID, model, tools, false, CompletionView{})
 }
 
-templ CompletionWithHistory(chatID string, requestID string, model string, tools []string, start bool, messages []llm.Message) {
-	@pendingCompletion(chatID, requestID, model, tools, start, ActiveCompletionView(messages))
+templ CompletionWithHistory(chatID string, requestID string, model string, tools []string, start bool, messages []llm.Message, compaction *kritui_db.ChatCompaction) {
+	@pendingCompletion(chatID, requestID, model, tools, start, ActiveCompletionView(messages, compaction))
 }
 
 templ pendingCompletion(chatID string, requestID string, model string, tools []string, start bool, view CompletionView) {

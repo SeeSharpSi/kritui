@@ -228,9 +228,9 @@ func messageHandler(database *sql.DB, registry *tools.Registry, commandRegistry 
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if admission.requestID != "" {
 			_ = templates.ClearCompletionErrors().Render(r.Context(), w)
-			_ = templates.ActiveCompletionResult(request.chat, admission.messages, admission.inbox,
-				latestCompactionForDisplay(r.Context(), database, request.chatID)).Render(r.Context(), w)
-			_ = templates.CompletionWithHistory(request.chat, admission.requestID, admission.model, admission.tools, false, admission.messages).Render(r.Context(), w)
+			compaction := latestCompactionForDisplay(r.Context(), database, request.chatID)
+			_ = templates.ActiveCompletionResult(request.chat, admission.messages, admission.inbox, compaction).Render(r.Context(), w)
+			_ = templates.CompletionWithHistory(request.chat, admission.requestID, admission.model, admission.tools, false, admission.messages, compaction).Render(r.Context(), w)
 			if isInitialUserTurn(admission.messages) {
 				settings, titleErr := kritui_db.GetTitleGenerationSettings(r.Context(), database)
 				if titleErr != nil {
@@ -606,6 +606,16 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 	}
 	turnOverhead := estimatePromptOverhead(systemPrompt, request.selected)
 	requestOverhead := turnOverhead
+	presentCompaction := func(ctx context.Context, messages []llm.Message, compaction kritui_db.ChatCompaction) {
+		toolCalls.workMu.Lock()
+		defer toolCalls.workMu.Unlock()
+		inbox, err := kritui_db.GetInbox(ctx, database, request.chatID)
+		if err != nil {
+			log.Printf("load inbox after compaction: %v", err)
+			return
+		}
+		tracker.presentCheckpoint(ctx, request.chat, messages, inbox, &compaction)
+	}
 	conversation.SetRequestShaper(func(shapeContext context.Context, shapeMessages []llm.Message, definitions []tools.Definition) ([]llm.Message, error) {
 		system := ""
 		history := shapeMessages
@@ -627,6 +637,7 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 		}
 		if shaped.created {
 			logCompaction(request.chatID, shaped)
+			presentCompaction(shapeContext, snapshot.Messages, shaped.compaction)
 		}
 		out := make([]llm.Message, 0, len(shaped.messages)+1)
 		if system != "" {
@@ -649,6 +660,7 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 			return ErrNothingToCompact
 		}
 		logCompaction(request.chatID, forced)
+		presentCompaction(handlerContext, snapshot.Messages, forced.compaction)
 		return nil
 	})
 	maxToolRounds, err := kritui_db.GetMaxToolRounds(ctx, database, llm.DefaultMaxToolCallRounds)

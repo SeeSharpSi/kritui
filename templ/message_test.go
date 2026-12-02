@@ -347,7 +347,7 @@ func TestFormatCompletionDuration(t *testing.T) {
 	}
 }
 
-func TestMessagesPlaceCompactionAtRetainedBoundary(t *testing.T) {
+func TestMessagesPlaceCompactionAfterLastMessage(t *testing.T) {
 	call := func(id, name string) llm.ToolCall {
 		return llm.ToolCall{ID: id, Type: "function", Function: llm.FunctionCall{Name: name, Arguments: `{}`}}
 	}
@@ -359,23 +359,89 @@ func TestMessagesPlaceCompactionAtRetainedBoundary(t *testing.T) {
 		{ID: 5, Role: "tool", ToolCallID: "call-kept", Content: "kept result"},
 		{ID: 6, Role: "assistant", Model: "model", Content: "answer"},
 	}
-	compaction := kritui_db.ChatCompaction{KeepMessageID: 4, Summary: "## Objective\nkeep"}
+	compaction := kritui_db.ChatCompaction{KeepMessageID: 4, LastMessageID: 5, Summary: "## Objective\nkeep"}
+	if compaction.LastMessageID == compaction.KeepMessageID {
+		t.Fatal("test requires a last message boundary distinct from the kept message")
+	}
 	var output bytes.Buffer
 	if err := MessagesWithCompaction("42", &compaction, messages...).Render(context.Background(), &output); err != nil {
 		t.Fatal(err)
 	}
 	markup := output.String()
 	oldIndex := strings.Index(markup, "call-old")
-	compactionIndex := strings.Index(markup, `class="compaction-event"`)
 	keptIndex := strings.Index(markup, "call-kept")
-	if oldIndex < 0 || compactionIndex < 0 || keptIndex < 0 {
-		t.Fatalf("markup missing old call, compaction event, or kept call: %s", markup)
+	compactionIndex := strings.Index(markup, `class="compaction-event"`)
+	answerIndex := strings.Index(markup, "answer")
+	if oldIndex < 0 || keptIndex < 0 || compactionIndex < 0 || answerIndex < 0 {
+		t.Fatalf("markup missing old call, kept call, compaction event, or answer: %s", markup)
 	}
-	if !(oldIndex < compactionIndex && compactionIndex < keptIndex) {
-		t.Fatalf("compaction event position = %d, want between old call %d and kept call %d", compactionIndex, oldIndex, keptIndex)
+	if !(oldIndex < keptIndex && keptIndex < compactionIndex && compactionIndex < answerIndex) {
+		t.Fatalf("compaction event position = %d, want after kept call %d and before answer %d (old call %d)", compactionIndex, keptIndex, answerIndex, oldIndex)
 	}
 	if strings.Count(markup, `class="compaction-event"`) != 1 {
 		t.Fatalf("compaction event rendered %d times: %s", strings.Count(markup, `class="compaction-event"`), markup)
+	}
+}
+
+func TestChatStateSnapshotPlacesCompactionAfterLastMessageInActiveCompletion(t *testing.T) {
+	call := func(id, name string) llm.ToolCall {
+		return llm.ToolCall{ID: id, Type: "function", Function: llm.FunctionCall{Name: name, Arguments: `{}`}}
+	}
+	messages := []llm.Message{
+		{ID: 1, Role: "user", Content: "question"},
+		{ID: 2, Role: "assistant", ToolCalls: []llm.ToolCall{call("call-old", "old-search")}},
+		{ID: 3, Role: "tool", ToolCallID: "call-old", Content: "old result"},
+		{ID: 4, Role: "assistant", ToolCalls: []llm.ToolCall{call("call-kept", "kept-search")}},
+		{ID: 5, Role: "tool", ToolCallID: "call-kept", Content: "kept result"},
+		{ID: 6, Role: "assistant", ToolCalls: []llm.ToolCall{call("call-live", "live-search")}},
+		{ID: 7, Role: "tool", ToolCallID: "call-live", Content: "live result"},
+	}
+	compaction := kritui_db.ChatCompaction{KeepMessageID: 4, LastMessageID: 5, Summary: "## Objective\nkeep"}
+	var output bytes.Buffer
+	if err := ChatStateSnapshot("42", messages, nil, &compaction, "request-1", "model", []string{"search"}, true, false).Render(context.Background(), &output); err != nil {
+		t.Fatal(err)
+	}
+	markup := output.String()
+	historyIndex := strings.Index(markup, `id="message-history"`)
+	questionIndex := strings.Index(markup, "question")
+	oldIndex := strings.Index(markup, "old-search")
+	keptIndex := strings.Index(markup, "kept-search")
+	compactionIndex := strings.Index(markup, `class="compaction-event"`)
+	liveListIndex := strings.Index(markup, `id="completion-tools-request-1"`)
+	liveIndex := strings.Index(markup, "live-search")
+	if historyIndex < 0 || questionIndex < 0 || oldIndex < 0 || keptIndex < 0 || compactionIndex < 0 || liveListIndex < 0 || liveIndex < 0 {
+		t.Fatalf("markup missing history, question, archived calls, compaction event, live list, or live call: %s", markup)
+	}
+	if !(historyIndex < questionIndex && questionIndex < oldIndex && oldIndex < keptIndex && keptIndex < compactionIndex && compactionIndex < liveListIndex && liveListIndex < liveIndex) {
+		t.Fatalf("active snapshot order = history %d, question %d, old %d, kept %d, divider %d, live list %d, live %d; want archived tools through LastMessageID before divider and later tools in the live list after it", historyIndex, questionIndex, oldIndex, keptIndex, compactionIndex, liveListIndex, liveIndex)
+	}
+	for _, name := range []string{"old-search", "kept-search", "live-search"} {
+		if count := strings.Count(markup, name); count != 1 {
+			t.Fatalf("tool %q rendered %d times, want exactly once: %s", name, count, markup)
+		}
+	}
+	if strings.Count(markup, `class="compaction-event"`) != 1 {
+		t.Fatalf("compaction event rendered %d times: %s", strings.Count(markup, `class="compaction-event"`), markup)
+	}
+}
+
+func TestMessagesWithoutLastMessageBoundaryAvoidTopCompactionDivider(t *testing.T) {
+	messages := []llm.Message{
+		{ID: 1, Role: "user", Content: "question"},
+		{ID: 2, Role: "assistant", Model: "model", Content: "answer"},
+	}
+	compaction := kritui_db.ChatCompaction{KeepMessageID: 2, Summary: "## Objective\nkeep"}
+	var output bytes.Buffer
+	if err := MessagesWithCompaction("42", &compaction, messages...).Render(context.Background(), &output); err != nil {
+		t.Fatal(err)
+	}
+	markup := output.String()
+	questionIndex := strings.Index(markup, "question")
+	if questionIndex < 0 {
+		t.Fatalf("markup missing retained question: %s", markup)
+	}
+	if compactionIndex := strings.Index(markup, `class="compaction-event"`); compactionIndex >= 0 && compactionIndex < questionIndex {
+		t.Fatalf("compaction event placed before retained history without LastMessageID: %s", markup)
 	}
 }
 

@@ -1,6 +1,9 @@
 package templates
 
-import "seesharpsi/kritui/llm"
+import (
+	kritui_db "seesharpsi/kritui/db"
+	"seesharpsi/kritui/llm"
+)
 
 // CompletionView separates the unfinished trailing tool chain from archived
 // transcript messages. Stored conversation history is never changed.
@@ -11,11 +14,18 @@ type CompletionView struct {
 }
 
 // ActiveCompletionView keeps trailing assistant/tool batches in the live tool
-// list. A later user or final assistant message archives the preceding batches.
-func ActiveCompletionView(messages []llm.Message) CompletionView {
+// list. A later user, final answer, or compaction archives preceding batches.
+func ActiveCompletionView(messages []llm.Message, compaction *kritui_db.ChatCompaction) CompletionView {
+	var compactedThrough int64
+	if compaction != nil {
+		compactedThrough = compaction.LastMessageID
+	}
 	start := len(messages)
 	for start > 0 {
 		message := messages[start-1]
+		if compactedThrough > 0 && message.ID == compactedThrough {
+			break
+		}
 		if message.Role != "tool" && (message.Role != "assistant" || len(message.ToolCalls) == 0) {
 			break
 		}

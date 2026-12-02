@@ -75,7 +75,7 @@ templ Home(data HomeData) {
 						<div class="message-panel">
 							@MessageList(data.ChatID, homeHistory(data), false, data.Compaction) {
 								if data.CompletionRequestID != "" {
-									@CompletionWithHistory(data.ChatID, data.CompletionRequestID, data.SelectedModel, data.EnabledTools, !data.CompletionStarted, data.Messages)
+									@CompletionWithHistory(data.ChatID, data.CompletionRequestID, data.SelectedModel, data.EnabledTools, !data.CompletionStarted, data.Messages, data.Compaction)
 								} else if data.CompletionInterrupted || len(data.Messages) > 0 && data.Messages[len(data.Messages)-1].Role == "user" {
 									@CompletionError(data.ChatID, "Completion was interrupted. Retry the completion.", data.SelectedModel, data.EnabledTools)
 								}
@@ -255,7 +255,7 @@ templ Home(data HomeData) {
 
 func homeHistory(data HomeData) []llm.Message {
 	if data.CompletionRequestID != "" {
-		return ActiveCompletionView(data.Messages).Messages
+		return ActiveCompletionView(data.Messages, data.Compaction).Messages
 	}
 	return data.Messages
 }

@@ -296,9 +296,9 @@ func inboxMutationHandler(database *sql.DB, registry *tools.Registry, store *too
 			w.Header().Set("HX-Retarget", "#messages")
 			w.Header().Set("HX-Reswap", "beforeend")
 			_ = templates.ClearCompletionErrors().Render(r.Context(), w)
-			_ = templates.ActiveCompletionResult(resumed.request.chat, resumed.snapshot.Messages, items,
-				latestCompactionForDisplay(r.Context(), database, chatID)).Render(r.Context(), w)
-			_ = templates.CompletionWithHistory(resumed.request.chat, resumed.requestID, resumed.request.model, resumed.request.toolNames, false, resumed.snapshot.Messages).Render(r.Context(), w)
+			compaction := latestCompactionForDisplay(r.Context(), database, chatID)
+			_ = templates.ActiveCompletionResult(resumed.request.chat, resumed.snapshot.Messages, items, compaction).Render(r.Context(), w)
+			_ = templates.CompletionWithHistory(resumed.request.chat, resumed.requestID, resumed.request.model, resumed.request.toolNames, false, resumed.snapshot.Messages, compaction).Render(r.Context(), w)
 			return
 		}
 		if running {
@@ -353,9 +353,9 @@ func inboxResumeHandler(database *sql.DB, registry *tools.Registry, store *toolC
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		items, _ := kritui_db.GetInbox(r.Context(), database, chatID)
 		_ = templates.ClearCompletionErrors().Render(r.Context(), w)
-		_ = templates.ActiveCompletionResult(resumed.request.chat, resumed.snapshot.Messages, items,
-			latestCompactionForDisplay(r.Context(), database, chatID)).Render(r.Context(), w)
-		_ = templates.CompletionWithHistory(resumed.request.chat, resumed.requestID, resumed.request.model, resumed.request.toolNames, false, resumed.snapshot.Messages).Render(r.Context(), w)
+		compaction := latestCompactionForDisplay(r.Context(), database, chatID)
+		_ = templates.ActiveCompletionResult(resumed.request.chat, resumed.snapshot.Messages, items, compaction).Render(r.Context(), w)
+		_ = templates.CompletionWithHistory(resumed.request.chat, resumed.requestID, resumed.request.model, resumed.request.toolNames, false, resumed.snapshot.Messages, compaction).Render(r.Context(), w)
 	}
 }
 
