@@ -517,8 +517,8 @@ func TestActiveCompletionTimerReplacesThinkingIndicator(t *testing.T) {
 	if timer == nil {
 		t.Fatalf("active completion missing completion timer: %s", markup)
 	}
-	if got := htmlAttributeValue(timer, "tabindex"); got != "0" {
-		t.Errorf("timer tabindex = %q, want 0", got)
+	if htmlNodeHasAttribute(timer, "tabindex") {
+		t.Errorf("timer should not be focusable; the switch button handles focus: %s", markup)
 	}
 	if got := htmlAttributeValue(timer, "aria-live"); got != "off" {
 		t.Errorf("timer aria-live = %q, want off", got)
@@ -530,12 +530,43 @@ func TestActiveCompletionTimerReplacesThinkingIndicator(t *testing.T) {
 		t.Errorf("timer still contains a braille spinner: %s", markup)
 	}
 
-	tooltip := findHTMLNode(timer, byClass("completion-timer-tooltip"))
-	if tooltip == nil {
-		t.Fatalf("timer missing model tooltip: %s", markup)
+	track := findHTMLNode(timer, byClass("completion-timer-track"))
+	if track == nil {
+		t.Fatalf("timer missing clipped switch track: %s", markup)
 	}
-	if got := strings.TrimSpace(htmlNodeText(tooltip)); got != model {
-		t.Errorf("tooltip text = %q, want %q", got, model)
+	switchButton := findHTMLNode(timer, byClass("completion-timer-switch"))
+	if switchButton == nil {
+		t.Fatalf("timer missing model switch button: %s", markup)
+	}
+	if switchButton.Data != "button" {
+		t.Errorf("switch element = %q, want button", switchButton.Data)
+	}
+	if got := htmlAttributeValue(switchButton, "type"); got != "button" {
+		t.Errorf("switch type = %q, want button", got)
+	}
+	if got := htmlAttributeValue(switchButton, "aria-pressed"); got != "false" {
+		t.Errorf("switch aria-pressed = %q, want false", got)
+	}
+	if label := htmlAttributeValue(switchButton, "aria-label"); !strings.Contains(label, model) {
+		t.Errorf("switch label %q does not name model %q", label, model)
+	}
+	if got := htmlAttributeValue(switchButton, "data-show-model"); got != "false" {
+		t.Errorf("switch data-show-model = %q, want false", got)
+	}
+
+	elapsedRow := findHTMLNode(track, byClass("completion-timer-elapsed"))
+	if elapsedRow == nil {
+		t.Fatalf("timer missing elapsed row: %s", markup)
+	}
+	if findHTMLNode(elapsedRow, byClass("completion-timer-number")) == nil {
+		t.Errorf("elapsed row missing numeric host wrapper: %s", markup)
+	}
+	modelRow := findHTMLNode(track, byClass("completion-timer-model"))
+	if modelRow == nil {
+		t.Fatalf("timer missing model row: %s", markup)
+	}
+	if got := strings.TrimSpace(htmlNodeText(modelRow)); got != model {
+		t.Errorf("model row text = %q, want %q", got, model)
 	}
 
 	unit := findHTMLNode(timer, func(node *html.Node) bool {

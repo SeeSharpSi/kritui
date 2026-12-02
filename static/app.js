@@ -1504,7 +1504,97 @@ function syncRollingNumbers() {
 }
 
 const completionTimerStarts = new Map();
+const completionTimerSwitchStates = new WeakMap();
+const completionTimerHoverQuery = matchMedia('(hover: hover)');
 let completionTimerTick = 0;
+
+function completionTimerState(article) {
+    let state = completionTimerStarts.get(article.id);
+    if (state) return state;
+    state = { start: 0, pinned: false };
+    completionTimerStarts.set(article.id, state);
+    if (completionTimerStarts.size > 16) {
+        completionTimerStarts.delete(completionTimerStarts.keys().next().value);
+    }
+    return state;
+}
+
+function completionTimerButtonState(button) {
+    let state = completionTimerSwitchStates.get(button);
+    if (state) return state;
+    state = { hovered: false, focused: false, suppressHover: false, suppressFocus: false };
+    completionTimerSwitchStates.set(button, state);
+    return state;
+}
+
+function updateCompletionTimerSwitch(button) {
+    const article = button.closest('.completion-active[id]');
+    if (!article) return;
+    const timerState = completionTimerState(article);
+    const state = completionTimerButtonState(button);
+    const showModel = timerState.pinned
+        || (state.hovered && !state.suppressHover && completionTimerHoverQuery.matches)
+        || (state.focused && !state.suppressFocus);
+    const display = showModel ? 'true' : 'false';
+    if (button.dataset.showModel !== display) button.dataset.showModel = display;
+    const pressed = timerState.pinned ? 'true' : 'false';
+    if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
+}
+
+document.addEventListener('pointerover', (event) => {
+    const button = event.target.closest?.('.completion-timer-switch');
+    if (!button || button.contains(event.relatedTarget)) return;
+    if (event.pointerType === 'touch' || !completionTimerHoverQuery.matches) return;
+    const state = completionTimerButtonState(button);
+    state.hovered = true;
+    state.suppressHover = false;
+    updateCompletionTimerSwitch(button);
+});
+
+document.addEventListener('pointerout', (event) => {
+    const button = event.target.closest?.('.completion-timer-switch');
+    if (!button || button.contains(event.relatedTarget)) return;
+    const state = completionTimerButtonState(button);
+    state.hovered = false;
+    state.suppressHover = false;
+    updateCompletionTimerSwitch(button);
+});
+
+document.addEventListener('focusin', (event) => {
+    const button = event.target.closest?.('.completion-timer-switch');
+    if (!button) return;
+    const state = completionTimerButtonState(button);
+    state.focused = true;
+    state.suppressFocus = false;
+    updateCompletionTimerSwitch(button);
+});
+
+document.addEventListener('focusout', (event) => {
+    const button = event.target.closest?.('.completion-timer-switch');
+    if (!button || button.contains(event.relatedTarget)) return;
+    const state = completionTimerButtonState(button);
+    state.focused = false;
+    state.suppressFocus = false;
+    updateCompletionTimerSwitch(button);
+});
+
+document.addEventListener('click', (event) => {
+    const button = event.target.closest?.('.completion-timer-switch');
+    if (!button) return;
+    const article = button.closest('.completion-active[id]');
+    if (!article) return;
+    const timerState = completionTimerState(article);
+    const state = completionTimerButtonState(button);
+    timerState.pinned = !timerState.pinned;
+    if (timerState.pinned) {
+        state.suppressHover = false;
+        state.suppressFocus = false;
+    } else {
+        state.suppressHover = state.hovered;
+        state.suppressFocus = state.focused;
+    }
+    updateCompletionTimerSwitch(button);
+});
 
 // Timer values are already validated integers. Update their rolling digits
 // directly rather than rescanning the rest of the transcript on every tick.
@@ -1532,19 +1622,17 @@ function syncCompletionTimers() {
     for (const article of document.querySelectorAll('.completion-active:not(.completion-failed)[id]')) {
         const timer = article.querySelector('.completion-timer');
         if (!timer) continue;
-        if (!completionTimerStarts.has(article.id)) {
-            completionTimerStarts.set(article.id, now);
-            if (completionTimerStarts.size > 16) {
-                completionTimerStarts.delete(completionTimerStarts.keys().next().value);
-            }
-        }
-        const elapsed = Math.floor(now - completionTimerStarts.get(article.id));
+        const timerState = completionTimerState(article);
+        if (!timerState.start) timerState.start = now;
+        const elapsed = Math.floor(now - timerState.start);
         const seconds = Math.floor(elapsed / 1000);
         const hoursField = timer.querySelector('[data-elapsed-hours]');
         const minutesField = timer.querySelector('[data-elapsed-minutes]');
         const unit = timer.querySelector('[data-elapsed-unit]');
-        const number = timer.querySelector(':scope > [data-rolling-number]');
+        const number = timer.querySelector('.completion-timer-number > [data-rolling-number]');
+        const button = timer.querySelector('.completion-timer-switch');
         if (!hoursField || !minutesField || !unit || !number) continue;
+        if (button) updateCompletionTimerSwitch(button);
         hoursField.hidden = seconds < 3600;
         minutesField.hidden = seconds < 60;
         if (!hoursField.hidden) renderElapsedNumber(hoursField.querySelector('[data-rolling-number]'), Math.floor(seconds / 3600));
