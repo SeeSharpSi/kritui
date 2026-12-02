@@ -3806,37 +3806,25 @@ main {
     width: .22em;
     height: .22em;
     border-radius: 0;
+    --spinner-off-color: transparent;
     background-color: currentColor;
     box-shadow:
         0 0.4em 0 currentColor,
-        0 0.8em 0 transparent,
-        0 1.2em 0 transparent,
+        0 0.8em 0 var(--spinner-off-color),
+        0 1.2em 0 var(--spinner-off-color),
         0.4em 0 0 currentColor,
-        0.4em 0.4em 0 transparent,
-        0.4em 0.8em 0 transparent,
-        0.4em 1.2em 0 transparent;
+        0.4em 0.4em 0 var(--spinner-off-color),
+        0.4em 0.8em 0 var(--spinner-off-color),
+        0.4em 1.2em 0 var(--spinner-off-color);
     transform: translate(-0.2em, -0.6em);
     animation: request-overlay-square-spinner 820ms steps(1, end) infinite;
 }
 
-/* The static transform centers the full 2x4 dot cell, but each keyframe paints
-   only part of that cell. Add a frame-specific offset so the painted dots stay
-   optically centered inside the thinking indicator. */
+/* Every spinner paints all eight grid cells on every frame; inactive dots use
+   --spinner-off-color, which defaults to transparent. The thinking indicator
+   dims inactive dots instead so its painted cell bounds stay fixed. */
 .thinking-indicator .braille-spinner::before {
-    animation:
-        request-overlay-square-spinner 820ms steps(1, end) infinite,
-        thinking-indicator-spinner-frame-center 820ms steps(1, end) infinite;
-}
-
-@keyframes thinking-indicator-spinner-frame-center {
-    0%, 10% { transform: translate(-0.2em, -0.2em); }
-    20% { transform: translate(-0.2em, -0.4em); }
-    30% { transform: translate(-0.4em, -0.4em); }
-    40% { transform: translate(-0.2em, -0.4em); }
-    50%, 60% { transform: translate(-0.2em, -0.6em); }
-    70% { transform: translate(-0.2em, -0.4em); }
-    80% { transform: translate(0, -0.4em); }
-    90% { transform: translate(-0.2em, -0.4em); }
+    --spinner-off-color: color-mix(in srgb, currentColor 30%, transparent);
 }
 
 @keyframes request-overlay-square-spinner {
@@ -3846,84 +3834,84 @@ main {
         background-color: currentColor;
         box-shadow:
             0 0.4em 0 currentColor,
-            0 0.8em 0 transparent,
-            0 1.2em 0 transparent,
+            0 0.8em 0 var(--spinner-off-color),
+            0 1.2em 0 var(--spinner-off-color),
             0.4em 0 0 currentColor,
-            0.4em 0.4em 0 transparent,
-            0.4em 0.8em 0 transparent,
-            0.4em 1.2em 0 transparent;
+            0.4em 0.4em 0 var(--spinner-off-color),
+            0.4em 0.8em 0 var(--spinner-off-color),
+            0.4em 1.2em 0 var(--spinner-off-color);
     }
 
     10% { /* ⠙ */
         background-color: currentColor;
         box-shadow:
-            0 0.4em 0 transparent,
-            0 0.8em 0 transparent,
-            0 1.2em 0 transparent,
+            0 0.4em 0 var(--spinner-off-color),
+            0 0.8em 0 var(--spinner-off-color),
+            0 1.2em 0 var(--spinner-off-color),
             0.4em 0 0 currentColor,
             0.4em 0.4em 0 currentColor,
-            0.4em 0.8em 0 transparent,
-            0.4em 1.2em 0 transparent;
+            0.4em 0.8em 0 var(--spinner-off-color),
+            0.4em 1.2em 0 var(--spinner-off-color);
     }
 
     20% { /* ⠹ */
         background-color: currentColor;
         box-shadow:
-            0 0.4em 0 transparent,
-            0 0.8em 0 transparent,
-            0 1.2em 0 transparent,
+            0 0.4em 0 var(--spinner-off-color),
+            0 0.8em 0 var(--spinner-off-color),
+            0 1.2em 0 var(--spinner-off-color),
             0.4em 0 0 currentColor,
             0.4em 0.4em 0 currentColor,
             0.4em 0.8em 0 currentColor,
-            0.4em 1.2em 0 transparent;
+            0.4em 1.2em 0 var(--spinner-off-color);
     }
 
     30% { /* ⠸ */
-        background-color: transparent;
+        background-color: var(--spinner-off-color);
         box-shadow:
-            0 0.4em 0 transparent,
-            0 0.8em 0 transparent,
-            0 1.2em 0 transparent,
+            0 0.4em 0 var(--spinner-off-color),
+            0 0.8em 0 var(--spinner-off-color),
+            0 1.2em 0 var(--spinner-off-color),
             0.4em 0 0 currentColor,
             0.4em 0.4em 0 currentColor,
             0.4em 0.8em 0 currentColor,
-            0.4em 1.2em 0 transparent;
+            0.4em 1.2em 0 var(--spinner-off-color);
     }
 
     40% { /* ⠼ */
-        background-color: transparent;
+        background-color: var(--spinner-off-color);
         box-shadow:
-            0 0.4em 0 transparent,
+            0 0.4em 0 var(--spinner-off-color),
             0 0.8em 0 currentColor,
-            0 1.2em 0 transparent,
+            0 1.2em 0 var(--spinner-off-color),
             0.4em 0 0 currentColor,
             0.4em 0.4em 0 currentColor,
             0.4em 0.8em 0 currentColor,
-            0.4em 1.2em 0 transparent;
+            0.4em 1.2em 0 var(--spinner-off-color);
     }
 
     50% { /* ⠴ */
-        background-color: transparent;
+        background-color: var(--spinner-off-color);
         box-shadow:
-            0 0.4em 0 transparent,
+            0 0.4em 0 var(--spinner-off-color),
             0 0.8em 0 currentColor,
-            0 1.2em 0 transparent,
-            0.4em 0 0 transparent,
+            0 1.2em 0 var(--spinner-off-color),
+            0.4em 0 0 var(--spinner-off-color),
             0.4em 0.4em 0 currentColor,
             0.4em 0.8em 0 currentColor,
-            0.4em 1.2em 0 transparent;
+            0.4em 1.2em 0 var(--spinner-off-color);
     }
 
     60% { /* ⠦ */
-        background-color: transparent;
+        background-color: var(--spinner-off-color);
         box-shadow:
             0 0.4em 0 currentColor,
             0 0.8em 0 currentColor,
-            0 1.2em 0 transparent,
-            0.4em 0 0 transparent,
-            0.4em 0.4em 0 transparent,
+            0 1.2em 0 var(--spinner-off-color),
+            0.4em 0 0 var(--spinner-off-color),
+            0.4em 0.4em 0 var(--spinner-off-color),
             0.4em 0.8em 0 currentColor,
-            0.4em 1.2em 0 transparent;
+            0.4em 1.2em 0 var(--spinner-off-color);
     }
 
     70% { /* ⠧ */
@@ -3931,11 +3919,11 @@ main {
         box-shadow:
             0 0.4em 0 currentColor,
             0 0.8em 0 currentColor,
-            0 1.2em 0 transparent,
-            0.4em 0 0 transparent,
-            0.4em 0.4em 0 transparent,
+            0 1.2em 0 var(--spinner-off-color),
+            0.4em 0 0 var(--spinner-off-color),
+            0.4em 0.4em 0 var(--spinner-off-color),
             0.4em 0.8em 0 currentColor,
-            0.4em 1.2em 0 transparent;
+            0.4em 1.2em 0 var(--spinner-off-color);
     }
 
     80% { /* ⠇ */
@@ -3943,11 +3931,11 @@ main {
         box-shadow:
             0 0.4em 0 currentColor,
             0 0.8em 0 currentColor,
-            0 1.2em 0 transparent,
-            0.4em 0 0 transparent,
-            0.4em 0.4em 0 transparent,
-            0.4em 0.8em 0 transparent,
-            0.4em 1.2em 0 transparent;
+            0 1.2em 0 var(--spinner-off-color),
+            0.4em 0 0 var(--spinner-off-color),
+            0.4em 0.4em 0 var(--spinner-off-color),
+            0.4em 0.8em 0 var(--spinner-off-color),
+            0.4em 1.2em 0 var(--spinner-off-color);
     }
 
     90% { /* ⠏ */
@@ -3955,11 +3943,11 @@ main {
         box-shadow:
             0 0.4em 0 currentColor,
             0 0.8em 0 currentColor,
-            0 1.2em 0 transparent,
+            0 1.2em 0 var(--spinner-off-color),
             0.4em 0 0 currentColor,
-            0.4em 0.4em 0 transparent,
-            0.4em 0.8em 0 transparent,
-            0.4em 1.2em 0 transparent;
+            0.4em 0.4em 0 var(--spinner-off-color),
+            0.4em 0.8em 0 var(--spinner-off-color),
+            0.4em 1.2em 0 var(--spinner-off-color);
     }
 }
 
