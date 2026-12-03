@@ -1297,6 +1297,12 @@ let rollingNumberObserver = null;
 let rollingNumberSyncFrame = 0;
 const rollingNumberObserved = new Set();
 const rollingNumberIntersecting = new WeakSet();
+const rollingNumberDuration = 700;
+// Completion timers use a slower roll that still finishes before the next
+// millisecond tick: 200ms cadence leaves a 20ms gap after each 180ms roll.
+const completionTimerRollDuration = 180;
+const completionTimerMillisecondInterval = 200;
+const completionTimerSecondInterval = 1000;
 
 function parseRollingTarget(host) {
     const text = host.getAttribute('data-rolling-number');
@@ -1394,7 +1400,7 @@ function initializeRollingNumber(host, target) {
             value: seed,
             locales: 'en-US',
             format: rollingNumberFormat(target),
-            duration: host.closest('.completion-timer') ? 40 : 700,
+            duration: host.closest('.completion-timer') ? completionTimerRollDuration : rollingNumberDuration,
         });
     } catch {
         host.textContent = target.text;
@@ -1637,14 +1643,16 @@ function syncCompletionTimers() {
         minutesField.hidden = seconds < 60;
         if (!hoursField.hidden) renderElapsedNumber(hoursField.querySelector('[data-rolling-number]'), Math.floor(seconds / 3600));
         if (!minutesField.hidden) renderElapsedNumber(minutesField.querySelector('[data-rolling-number]'), Math.floor(seconds / 60) % 60);
-        const suffix = elapsed < 1000 ? 'ms' : 's';
+        const suffix = elapsed < completionTimerSecondInterval ? 'ms' : 's';
         if (unit.textContent !== suffix) {
             // Do not roll hundreds of milliseconds backwards into seconds.
             destroyRollingNumber(number);
             unit.textContent = suffix;
         }
-        renderElapsedNumber(number, elapsed < 1000 ? elapsed : seconds % 60);
-        const interval = elapsed < 1000 ? 50 : 1000;
+        renderElapsedNumber(number, elapsed < completionTimerSecondInterval ? elapsed : seconds % 60);
+        const interval = elapsed < completionTimerSecondInterval
+            ? completionTimerMillisecondInterval
+            : completionTimerSecondInterval;
         delay = Math.min(delay, interval - elapsed % interval);
     }
     if (Number.isFinite(delay)) completionTimerTick = setTimeout(syncCompletionTimers, Math.max(16, delay));

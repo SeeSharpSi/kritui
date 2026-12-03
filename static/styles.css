@@ -4424,32 +4424,51 @@ body:has(#chat-title-request.htmx-request) #history-entries .history-entry.curre
 }
 
 .compaction-rule {
-    flex: 1 1 auto;
+    flex: 1 1 1.5rem;
+    min-width: 1.5rem;
     border-top: 1px solid color-mix(in srgb, var(--color-border-strong) 55%, var(--color-border));
 }
 
 .compaction-label {
     flex: 0 1 auto;
-    max-width: min(14rem, 60%);
+    min-width: 0;
     padding: 0 .1rem;
+    overflow: hidden;
     text-align: center;
-    white-space: normal;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+@media (max-width: 42rem) {
+    .compaction-event {
+        margin-inline: .25rem;
+    }
+
+    .compaction-event > summary {
+        gap: .375rem;
+        padding-inline: .25rem 1rem;
+    }
+
+    .compaction-rule {
+        flex-basis: .5rem;
+        min-width: .5rem;
+    }
 }
 
 .compaction-caret {
     position: absolute;
     right: .25rem;
     top: 50%;
-    width: .35rem;
-    height: .35rem;
-    border-right: 1px solid currentColor;
-    border-bottom: 1px solid currentColor;
-    transform: translateY(-50%) rotate(45deg);
+    width: .5rem;
+    height: .5rem;
+    background: currentColor;
+    clip-path: polygon(6% 30%, 50% 70%, 94% 30%, 94% 44%, 50% 56%, 6% 44%);
+    transform: translateY(-50%);
     transition: transform 150ms ease;
 }
 
 .compaction-event[open] .compaction-caret {
-    transform: translateY(-50%) rotate(225deg);
+    transform: translateY(-50%) rotate(180deg);
 }
 
 .compaction-event-body {
