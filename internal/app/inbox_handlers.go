@@ -21,6 +21,7 @@ type promptAdmission struct {
 	requestID string
 	model     string
 	tools     []string
+	startedAt int64
 	request   messageRequest
 	tracker   *toolCallTracker
 	messages  []llm.Message
@@ -137,6 +138,9 @@ func admitPrompt(ctx context.Context, database *sql.DB, registry *tools.Registry
 		return promptAdmission{}, errChatCompletionActive
 	}
 	admission.requestID, admission.model, admission.tools, admission.request, admission.tracker = id, request.model, request.toolNames, preparedRequest, tracker
+	if active, ok := store.activeForUser(kritui_db.UserID(ctx), request.chatID); ok {
+		admission.startedAt = active.startedAt
+	}
 	admission.messages = snapshot.Messages
 	return admission, nil
 }
@@ -298,7 +302,7 @@ func inboxMutationHandler(database *sql.DB, registry *tools.Registry, store *too
 			_ = templates.ClearCompletionErrors().Render(r.Context(), w)
 			compaction := latestCompactionForDisplay(r.Context(), database, chatID)
 			_ = templates.ActiveCompletionResult(resumed.request.chat, resumed.snapshot.Messages, items, compaction).Render(r.Context(), w)
-			_ = templates.CompletionWithHistory(resumed.request.chat, resumed.requestID, resumed.request.model, resumed.request.toolNames, false, resumed.snapshot.Messages, compaction).Render(r.Context(), w)
+			_ = templates.CompletionWithHistoryStarted(resumed.request.chat, resumed.requestID, resumed.request.model, resumed.request.toolNames, false, resumed.startedAt, resumed.snapshot.Messages, compaction).Render(r.Context(), w)
 			return
 		}
 		if running {
@@ -355,13 +359,14 @@ func inboxResumeHandler(database *sql.DB, registry *tools.Registry, store *toolC
 		_ = templates.ClearCompletionErrors().Render(r.Context(), w)
 		compaction := latestCompactionForDisplay(r.Context(), database, chatID)
 		_ = templates.ActiveCompletionResult(resumed.request.chat, resumed.snapshot.Messages, items, compaction).Render(r.Context(), w)
-		_ = templates.CompletionWithHistory(resumed.request.chat, resumed.requestID, resumed.request.model, resumed.request.toolNames, false, resumed.snapshot.Messages, compaction).Render(r.Context(), w)
+		_ = templates.CompletionWithHistoryStarted(resumed.request.chat, resumed.requestID, resumed.request.model, resumed.request.toolNames, false, resumed.startedAt, resumed.snapshot.Messages, compaction).Render(r.Context(), w)
 	}
 }
 
 type resumedPrompt struct {
 	request   messageRequest
 	requestID string
+	startedAt int64
 	snapshot  kritui_db.MessageSnapshot
 }
 
@@ -423,9 +428,13 @@ func startInboxLocked(ctx context.Context, database *sql.DB, registry *tools.Reg
 		store.delete(id)
 		return resumedPrompt{}, errChatCompletionActive
 	}
+	startedAt := int64(0)
+	if active, ok := store.activeForUser(kritui_db.UserID(ctx), chatID); ok {
+		startedAt = active.startedAt
+	}
 	completionContext := kritui_db.WithUser(context.WithoutCancel(ctx), kritui_db.UserID(ctx))
 	go runMessageCompletion(completionContext, database, registry, request, id, tracker, store, logger, timezone)
-	return resumedPrompt{request: request, requestID: id, snapshot: snapshot}, nil
+	return resumedPrompt{request: request, requestID: id, startedAt: startedAt, snapshot: snapshot}, nil
 }
 
 func nextInboxState(items []kritui_db.InboxItem) kritui_db.CompletionState {

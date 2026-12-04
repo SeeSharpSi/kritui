@@ -592,6 +592,49 @@ func TestActiveCompletionTimerReplacesThinkingIndicator(t *testing.T) {
 	}
 }
 
+func TestActiveCompletionStartedAtMarkup(t *testing.T) {
+	const startedAt int64 = 1760000000123
+	var output bytes.Buffer
+	if err := ActiveCompletionStarted("42", "request-1", "model", nil, startedAt).Render(context.Background(), &output); err != nil {
+		t.Fatal(err)
+	}
+	document, err := html.Parse(strings.NewReader(output.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	article := findHTMLNode(document, func(node *html.Node) bool {
+		return node.Type == html.ElementNode && node.Data == "article"
+	})
+	if article == nil {
+		t.Fatalf("active completion missing article: %s", output.String())
+	}
+	if got := htmlAttributeValue(article, "data-completion-started-at"); got != strconv.FormatInt(startedAt, 10) {
+		t.Errorf("data-completion-started-at = %q, want %q", got, strconv.FormatInt(startedAt, 10))
+	}
+}
+
+func TestCompletionTimestampOmittedWithoutTracker(t *testing.T) {
+	var output bytes.Buffer
+	if err := ActiveCompletion("42", "request-1", "model", nil).Render(context.Background(), &output); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(output.String(), "data-completion-started-at") {
+		t.Errorf("active completion without tracker timestamp rendered the attribute: %s", output.String())
+	}
+}
+
+func TestChatStateSnapshotStartedPropagatesTimestamp(t *testing.T) {
+	const startedAt int64 = 1760000000456
+	messages := []llm.Message{{ID: 1, Role: "user", Content: "question"}}
+	var output bytes.Buffer
+	if err := ChatStateSnapshotStarted("42", messages, nil, nil, "request-1", "model", nil, startedAt, true, false).Render(context.Background(), &output); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), `data-completion-started-at="`+strconv.FormatInt(startedAt, 10)+`"`) {
+		t.Errorf("state snapshot did not propagate completion start: %s", output.String())
+	}
+}
+
 func TestCompletedMessageKeepsModelLabelUnchanged(t *testing.T) {
 	message := llm.Message{ID: 7, Role: "assistant", Model: "finished-model", Content: "Finished"}
 	var output bytes.Buffer

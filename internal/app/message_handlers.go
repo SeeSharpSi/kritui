@@ -230,7 +230,7 @@ func messageHandler(database *sql.DB, registry *tools.Registry, commandRegistry 
 			_ = templates.ClearCompletionErrors().Render(r.Context(), w)
 			compaction := latestCompactionForDisplay(r.Context(), database, request.chatID)
 			_ = templates.ActiveCompletionResult(request.chat, admission.messages, admission.inbox, compaction).Render(r.Context(), w)
-			_ = templates.CompletionWithHistory(request.chat, admission.requestID, admission.model, admission.tools, false, admission.messages, compaction).Render(r.Context(), w)
+			_ = templates.CompletionWithHistoryStarted(request.chat, admission.requestID, admission.model, admission.tools, false, admission.startedAt, admission.messages, compaction).Render(r.Context(), w)
 			if isInitialUserTurn(admission.messages) {
 				settings, titleErr := kritui_db.GetTitleGenerationSettings(r.Context(), database)
 				if titleErr != nil {
@@ -325,6 +325,10 @@ func messageEditHandler(database *sql.DB, registry *tools.Registry, toolCalls *t
 			renderMessageEditError(w, r, http.StatusConflict, messageID, "A response is already in progress.")
 			return
 		}
+		startedAt := int64(0)
+		if active, ok := toolCalls.activeForUser(kritui_db.UserID(r.Context()), request.chatID); ok {
+			startedAt = active.startedAt
+		}
 		startMessageCompletion(r.Context(), database, registry, request, requestID, tracker, toolCalls, toolCallLogger, r.FormValue("client_timezone"))
 
 		messages, err := kritui_db.GetMessages(r.Context(), database, request.chatID)
@@ -334,7 +338,7 @@ func messageEditHandler(database *sql.DB, registry *tools.Registry, toolCalls *t
 			return
 		}
 		var fragment bytes.Buffer
-		if err := templates.EditedSubmission(request.chat, requestID, messages, request.model, request.toolNames).Render(r.Context(), &fragment); err != nil {
+		if err := templates.EditedSubmissionStarted(request.chat, requestID, startedAt, messages, request.model, request.toolNames).Render(r.Context(), &fragment); err != nil {
 			log.Printf("render edited conversation: %v", err)
 			renderMessageEditError(w, r, http.StatusInternalServerError, messageID, "Message was edited, but the conversation could not be displayed.")
 			return
@@ -1011,10 +1015,14 @@ func messageRetryHandler(database *sql.DB, registry *tools.Registry, toolCalls *
 			renderCompletionError(w, r, http.StatusConflict, request.chat, "A response is already in progress.", request.model, request.toolNames)
 			return
 		}
+		startedAt := int64(0)
+		if active, ok := toolCalls.activeForUser(kritui_db.UserID(r.Context()), request.chatID); ok {
+			startedAt = active.startedAt
+		}
 		startMessageCompletion(r.Context(), database, registry, request, requestID, tracker, toolCalls, toolCallLogger, r.FormValue("client_timezone"))
 
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if err := templates.ActiveCompletion(request.chat, requestID, request.model, request.toolNames).Render(r.Context(), w); err != nil {
+		if err := templates.ActiveCompletionStarted(request.chat, requestID, request.model, request.toolNames, startedAt).Render(r.Context(), w); err != nil {
 			log.Printf("render retry: %v", err)
 		}
 	}

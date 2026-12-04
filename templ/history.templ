@@ -81,6 +81,10 @@ func formatCompactionTokens(value int) string {
 // ChatStateSnapshot is fetched outside htmx's request lifecycle, then processed
 // by the client. Keep both fragments in the same shape used by completion SSE.
 templ ChatStateSnapshot(chatID string, messages []llm.Message, items []kritui_db.InboxItem, compaction *kritui_db.ChatCompaction, requestID string, model string, tools []string, active bool, interrupted bool) {
+	@ChatStateSnapshotStarted(chatID, messages, items, compaction, requestID, model, tools, 0, active, interrupted)
+}
+
+templ ChatStateSnapshotStarted(chatID string, messages []llm.Message, items []kritui_db.InboxItem, compaction *kritui_db.ChatCompaction, requestID string, model string, tools []string, startedAt int64, active bool, interrupted bool) {
 	<hx-partial hx-target="#messages" hx-swap="innerHTML">
 		<div id="message-history">
 		if active {
@@ -90,7 +94,7 @@ templ ChatStateSnapshot(chatID string, messages []llm.Message, items []kritui_db
 		}
 		</div>
 		if active {
-			@CompletionWithHistory(chatID, requestID, model, tools, false, messages, compaction)
+			@CompletionWithHistoryStarted(chatID, requestID, model, tools, false, startedAt, messages, compaction)
 		} else if interrupted {
 			@CompletionError(chatID, "Completion was interrupted. Retry the completion.", model, tools)
 		}

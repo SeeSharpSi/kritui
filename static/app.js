@@ -1379,11 +1379,11 @@ function destroyRollingNumber(host, preserveTarget = true) {
     if (!preserveTarget && state.key) rollingNumberTargets.delete(state.key);
 }
 
-function initializeRollingNumber(host, target) {
+function initializeRollingNumber(host, target, startAtTarget = false) {
     const key = host.getAttribute('data-rolling-key');
     const prior = key ? rollingNumberTargets.get(key) : null;
     const samePrecision = prior?.digits === target.digits;
-    const seed = samePrecision ? prior.value : (target.digits === 0 ? 0n : 0);
+    const seed = startAtTarget ? target.value : samePrecision ? prior.value : (target.digits === 0 ? 0n : 0);
     const label = document.createElement('span');
     label.className = 'visually-hidden rolling-number-label';
     label.style.userSelect = 'none';
@@ -1517,7 +1517,7 @@ let completionTimerTick = 0;
 function completionTimerState(article) {
     let state = completionTimerStarts.get(article.id);
     if (state) return state;
-    state = { start: 0, pinned: false };
+    state = { start: performance.now(), startedAt: 0, pinned: false };
     completionTimerStarts.set(article.id, state);
     if (completionTimerStarts.size > 16) {
         completionTimerStarts.delete(completionTimerStarts.keys().next().value);
@@ -1607,14 +1607,13 @@ document.addEventListener('click', (event) => {
 function renderElapsedNumber(host, value) {
     const text = String(value);
     const state = rollingNumberStates.get(host);
-    if (!state && host.getAttribute('data-rolling-number') === text && value === 0) return;
     if (state?.target.text === text) return;
     host.setAttribute('data-rolling-number', text);
     const target = { text, value: BigInt(value), digits: 0 };
     if (state) {
         updateRollingNumber(host, state, target);
     } else if (!matchMedia('(prefers-reduced-motion: reduce)').matches && rollingNumberVisible(host)) {
-        initializeRollingNumber(host, target);
+        initializeRollingNumber(host, target, true);
     } else if (host.textContent !== text) {
         host.textContent = text;
     }
@@ -1629,8 +1628,13 @@ function syncCompletionTimers() {
         const timer = article.querySelector('.completion-timer');
         if (!timer) continue;
         const timerState = completionTimerState(article);
-        if (!timerState.start) timerState.start = now;
-        const elapsed = Math.floor(now - timerState.start);
+        const startedAt = Number(article.dataset.completionStartedAt);
+        if (Number.isSafeInteger(startedAt) && startedAt > 0 && startedAt !== timerState.startedAt) {
+            // Use the server timestamp on mount, then count with a monotonic clock.
+            timerState.start = now - Math.max(0, Date.now() - startedAt);
+            timerState.startedAt = startedAt;
+        }
+        const elapsed = Math.max(0, Math.floor(now - timerState.start));
         const seconds = Math.floor(elapsed / 1000);
         const hoursField = timer.querySelector('[data-elapsed-hours]');
         const minutesField = timer.querySelector('[data-elapsed-minutes]');

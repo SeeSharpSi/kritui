@@ -496,11 +496,11 @@ templ PendingSubmission(chatID string, requestID string, message llm.Message, mo
 	@MessageInput("", true)
 }
 
-templ EditedSubmission(chatID string, requestID string, messages []llm.Message, model string, tools []string) {
+templ EditedSubmissionStarted(chatID string, requestID string, startedAt int64, messages []llm.Message, model string, tools []string) {
 	<div id="message-history">
 		@Messages(chatID, messages...)
 	</div>
-	@CompletionWithHistory(chatID, requestID, model, tools, false, messages, nil)
+	@CompletionWithHistoryStarted(chatID, requestID, model, tools, false, startedAt, messages, nil)
 }
 
 templ ChatTitleRequest(chatID string) {
@@ -544,21 +544,28 @@ templ ClearCompletionErrors() {
 }
 
 templ PendingCompletion(chatID string, requestID string, model string, tools []string) {
-	@pendingCompletion(chatID, requestID, model, tools, true, CompletionView{})
+	@pendingCompletion(chatID, requestID, model, tools, true, 0, CompletionView{})
 }
 
 templ ActiveCompletion(chatID string, requestID string, model string, tools []string) {
-	@pendingCompletion(chatID, requestID, model, tools, false, CompletionView{})
+	@ActiveCompletionStarted(chatID, requestID, model, tools, 0)
 }
 
-templ CompletionWithHistory(chatID string, requestID string, model string, tools []string, start bool, messages []llm.Message, compaction *kritui_db.ChatCompaction) {
-	@pendingCompletion(chatID, requestID, model, tools, start, ActiveCompletionView(messages, compaction))
+templ ActiveCompletionStarted(chatID string, requestID string, model string, tools []string, startedAt int64) {
+	@pendingCompletion(chatID, requestID, model, tools, false, startedAt, CompletionView{})
 }
 
-templ pendingCompletion(chatID string, requestID string, model string, tools []string, start bool, view CompletionView) {
+templ CompletionWithHistoryStarted(chatID string, requestID string, model string, tools []string, start bool, startedAt int64, messages []llm.Message, compaction *kritui_db.ChatCompaction) {
+	@pendingCompletion(chatID, requestID, model, tools, start, startedAt, ActiveCompletionView(messages, compaction))
+}
+
+templ pendingCompletion(chatID string, requestID string, model string, tools []string, start bool, startedAt int64, view CompletionView) {
 	<article
 		class="message loading-message completion-active"
 		id={ "completion-" + requestID }
+		if startedAt > 0 {
+			data-completion-started-at={ strconv.FormatInt(startedAt, 10) }
+		}
 		if len(view.Messages) == 1 && view.Messages[0].Role == "user" {
 			data-first-turn-completion
 		}

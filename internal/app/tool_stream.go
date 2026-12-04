@@ -164,13 +164,14 @@ func (t *toolCallTracker) close() {
 }
 
 type toolCallTrackerEntry struct {
-	owner   int64
-	tracker *toolCallTracker
-	chatID  int64
-	model   string
-	tools   []string
-	started bool
-	expiry  *time.Timer
+	owner     int64
+	tracker   *toolCallTracker
+	chatID    int64
+	model     string
+	tools     []string
+	started   bool
+	startedAt int64
+	expiry    *time.Timer
 }
 
 type activeCompletion struct {
@@ -178,6 +179,7 @@ type activeCompletion struct {
 	model     string
 	tools     []string
 	started   bool
+	startedAt int64
 }
 
 // toolCallStore tracks completion requests by opaque request ID. At most one
@@ -238,11 +240,12 @@ func (s *toolCallStore) createForUser(owner, chatID int64, model string, tools [
 	id := hex.EncodeToString(token[:])
 
 	entry := &toolCallTrackerEntry{
-		owner:   owner,
-		tracker: newToolCallTracker(),
-		chatID:  chatID,
-		model:   model,
-		tools:   append([]string(nil), tools...),
+		owner:     owner,
+		tracker:   newToolCallTracker(),
+		chatID:    chatID,
+		model:     model,
+		tools:     append([]string(nil), tools...),
+		startedAt: time.Now().UnixMilli(),
 	}
 	s.entries[id] = entry
 	entry.expiry = time.AfterFunc(s.unclaimedTTL, func() {
@@ -297,6 +300,7 @@ func (s *toolCallStore) activeForUser(owner, chatID int64) (activeCompletion, bo
 		model:     entry.model,
 		tools:     append([]string(nil), entry.tools...),
 		started:   entry.started,
+		startedAt: entry.startedAt,
 	}, true
 }
 
