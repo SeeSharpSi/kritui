@@ -3,6 +3,7 @@ package templates
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"reflect"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	kritui_db "seesharpsi/kritui/db"
 	"seesharpsi/kritui/llm"
+	"seesharpsi/kritui/themes"
 )
 
 func usagePointer[T int | float64](value T) *T {
@@ -491,6 +493,21 @@ func findHTMLNode(node *html.Node, match func(*html.Node) bool) *html.Node {
 	return nil
 }
 
+func htmlNodeByClass(node *html.Node, class string) *html.Node {
+	return findHTMLNode(node, func(node *html.Node) bool {
+		return node.Type == html.ElementNode && strings.Contains(" "+htmlAttributeValue(node, "class")+" ", " "+class+" ")
+	})
+}
+
+func nextHTMLElementSibling(node *html.Node) *html.Node {
+	for sibling := node.NextSibling; sibling != nil; sibling = sibling.NextSibling {
+		if sibling.Type == html.ElementNode {
+			return sibling
+		}
+	}
+	return nil
+}
+
 func TestActiveCompletionTimerReplacesThinkingIndicator(t *testing.T) {
 	const model = "active-model"
 	var output bytes.Buffer
@@ -589,6 +606,123 @@ func TestActiveCompletionTimerReplacesThinkingIndicator(t *testing.T) {
 		if !htmlNodeHasAttribute(field, "hidden") {
 			t.Errorf("%s field is initially visible", key)
 		}
+	}
+}
+
+func TestActiveCompletionStopButton(t *testing.T) {
+	const (
+		chatID    = "42"
+		requestID = "0123456789abcdef0123456789abcdef"
+	)
+	var output bytes.Buffer
+	if err := ActiveCompletion(chatID, requestID, "model", nil).Render(context.Background(), &output); err != nil {
+		t.Fatal(err)
+	}
+	document, err := html.Parse(strings.NewReader(output.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	timer := htmlNodeByClass(document, "completion-timer")
+	stop := htmlNodeByClass(document, "completion-stop")
+	status := htmlNodeByClass(document, "completion-status")
+	if timer == nil || stop == nil || status == nil {
+		t.Fatalf("active completion missing timer, status, or stop button: %s", output.String())
+	}
+	if timer.Parent != status || stop.Parent != status {
+		t.Fatalf("stop button is not grouped immediately beside the timer: %s", output.String())
+	}
+	if nextHTMLElementSibling(timer) != stop {
+		t.Fatalf("stop button is not the timer's next element: %s", output.String())
+	}
+	for ancestor := stop.Parent; ancestor != nil; ancestor = ancestor.Parent {
+		if ancestor.Type != html.ElementNode {
+			continue
+		}
+		if ancestor.Data == "form" || ancestor.Data == "button" {
+			t.Fatalf("stop button is nested in <%s>: %s", ancestor.Data, output.String())
+		}
+	}
+
+	if stop.Data != "button" {
+		t.Errorf("stop element = %q, want button", stop.Data)
+	}
+	for key, want := range map[string]string{
+		"type":       "button",
+		"hx-post":    "/chats/" + chatID + "/completion/stop",
+		"hx-swap":    "none",
+		"hx-disable": "this",
+		"aria-label": "Stop response",
+		"title":      "Stop response",
+	} {
+		if got := htmlAttributeValue(stop, key); got != want {
+			t.Errorf("stop %s = %q, want %q", key, got, want)
+		}
+	}
+	if findHTMLNode(stop, func(node *html.Node) bool {
+		return node.Type == html.ElementNode && node.Data == "svg"
+	}) == nil {
+		t.Errorf("stop button is missing its icon: %s", output.String())
+	}
+	var values map[string]string
+	if err := json.Unmarshal([]byte(htmlAttributeValue(stop, "hx-vals")), &values); err != nil {
+		t.Fatalf("stop hx-vals is not JSON: %v; %s", err, output.String())
+	}
+	if values["request"] != requestID {
+		t.Errorf("stop request = %q, want %q", values["request"], requestID)
+	}
+}
+
+func TestCompletionStoppedMarker(t *testing.T) {
+	var output bytes.Buffer
+	if err := CompletionStopped().Render(context.Background(), &output); err != nil {
+		t.Fatal(err)
+	}
+	document, err := html.Parse(strings.NewReader(output.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := htmlNodeByClass(document, "completion-stopped")
+	if marker == nil {
+		t.Fatalf("stopped marker missing: %s", output.String())
+	}
+	if got := strings.TrimSpace(htmlNodeText(marker)); got != "Response stopped." {
+		t.Errorf("stopped marker text = %q, want %q", got, "Response stopped.")
+	}
+}
+
+func TestChatStateSnapshotStoppedReplacesInterruptedFallback(t *testing.T) {
+	messages := []llm.Message{{ID: 1, Role: "user", Content: "question"}}
+	var output bytes.Buffer
+	if err := ChatStateSnapshotStarted("42", messages, nil, nil, "request-1", "model", nil, 0, false, true, true).Render(context.Background(), &output); err != nil {
+		t.Fatal(err)
+	}
+	markup := output.String()
+	if !strings.Contains(markup, `class="completion-stopped"`) || !strings.Contains(markup, "Response stopped.") {
+		t.Fatalf("stopped snapshot missing the stopped marker: %s", markup)
+	}
+	if strings.Contains(markup, "Completion was interrupted") || strings.Contains(markup, `class="completion-error"`) {
+		t.Fatalf("stopped snapshot rendered the interrupted fallback: %s", markup)
+	}
+}
+
+func TestHomeCompletionStoppedSuppressesInterruptedFallback(t *testing.T) {
+	home := HomeData{
+		ChatID:                "42",
+		Messages:              []llm.Message{{ID: 1, Role: "user", Content: "question"}},
+		CompletionInterrupted: true,
+		CompletionStopped:     true,
+		Theme:                 themes.Default(),
+	}
+	var output bytes.Buffer
+	if err := Home(home).Render(context.Background(), &output); err != nil {
+		t.Fatal(err)
+	}
+	markup := output.String()
+	if !strings.Contains(markup, `class="completion-stopped"`) || !strings.Contains(markup, "Response stopped.") {
+		t.Fatalf("home stopped state missing the stopped marker: %s", markup)
+	}
+	if strings.Contains(markup, "Completion was interrupted") || strings.Contains(markup, `class="completion-error"`) {
+		t.Fatalf("home stopped state rendered the interrupted fallback: %s", markup)
 	}
 }
 

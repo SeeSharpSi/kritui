@@ -142,6 +142,7 @@ func newMux(database *sql.DB, toolRegistry *tools.Registry, commandRegistry *com
 	mux.HandleFunc("PUT /chats/{chat}/pin", pinChatHandler(database))
 	mux.HandleFunc("GET /chats/{chat}/summary", chatSummaryHandler(database))
 	mux.HandleFunc("GET /chats/{chat}/state", chatStateHandler(database, toolCalls))
+	mux.HandleFunc("POST /chats/{chat}/completion/stop", completionStopHandler(database, toolCalls))
 	mux.HandleFunc("POST /chats/{chat}/title", chatTitleHandler(database))
 	mux.HandleFunc("POST /messages", messageHandler(database, toolRegistry, commandRegistry, toolCalls, toolCallLogger))
 	mux.HandleFunc("PUT /chats/{chat}/messages/{message}", messageEditHandler(database, toolRegistry, toolCalls, toolCallLogger))
@@ -571,6 +572,7 @@ var databaseMigrations = []func(context.Context, *sql.Tx) error{
 	migrateCompactionSettings,
 	migrateCompactionModel,
 	migrateCompletionDuration,
+	migrateCompletionStopped,
 }
 
 // migrateProviders adds custom LLM providers, provider references on settings,
@@ -773,6 +775,13 @@ func migrateCompletionDuration(ctx context.Context, tx *sql.Tx) error {
 	}
 	return addColumnIfMissing(ctx, tx, "settings", "show_completion_time",
 		`INTEGER NOT NULL DEFAULT 0 CHECK (show_completion_time IN (0, 1))`)
+}
+
+// migrateCompletionStopped adds the durable user-stop marker. Normal starts
+// clear it, while the stop path records stopped with pending false.
+func migrateCompletionStopped(ctx context.Context, tx *sql.Tx) error {
+	return addColumnIfMissing(ctx, tx, "completion_state", "stopped",
+		`INTEGER NOT NULL DEFAULT 0 CHECK (stopped IN (0, 1))`)
 }
 
 func migrateReasoningEffort(ctx context.Context, tx *sql.Tx) error {

@@ -295,6 +295,9 @@ func (c *Conversation) Complete(ctx context.Context) error {
 		c.messages = append(c.messages, cloneMessage(completion))
 
 		for _, call := range calls {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			result, err := c.executeToolCall(ctx, call)
 			if err != nil {
 				return err

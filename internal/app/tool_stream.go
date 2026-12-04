@@ -48,6 +48,32 @@ type toolCallTracker struct {
 	updates      chan struct{}
 	done         chan struct{}
 	closeOnce    sync.Once
+	cancel       context.CancelFunc
+	stopping     bool
+}
+
+func (t *toolCallTracker) setCancel(cancel context.CancelFunc) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.cancel = cancel
+	if t.stopping {
+		cancel()
+	}
+}
+
+func (t *toolCallTracker) stop() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.stopping = true
+	if t.cancel != nil {
+		t.cancel()
+	}
+}
+
+func (t *toolCallTracker) isStopping() bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.stopping
 }
 
 func newToolCallTracker() *toolCallTracker {

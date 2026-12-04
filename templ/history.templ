@@ -84,7 +84,10 @@ templ ChatStateSnapshot(chatID string, messages []llm.Message, items []kritui_db
 	@ChatStateSnapshotStarted(chatID, messages, items, compaction, requestID, model, tools, 0, active, interrupted)
 }
 
-templ ChatStateSnapshotStarted(chatID string, messages []llm.Message, items []kritui_db.InboxItem, compaction *kritui_db.ChatCompaction, requestID string, model string, tools []string, startedAt int64, active bool, interrupted bool) {
+templ ChatStateSnapshotStarted(chatID string, messages []llm.Message, items []kritui_db.InboxItem, compaction *kritui_db.ChatCompaction, requestID string, model string, tools []string, startedAt int64, active bool, interrupted bool, stopped ...bool) {
+	{{
+		stoppedResponse := len(stopped) > 0 && stopped[0]
+	}}
 	<hx-partial hx-target="#messages" hx-swap="innerHTML">
 		<div id="message-history">
 		if active {
@@ -95,6 +98,8 @@ templ ChatStateSnapshotStarted(chatID string, messages []llm.Message, items []kr
 		</div>
 		if active {
 			@CompletionWithHistoryStarted(chatID, requestID, model, tools, false, startedAt, messages, compaction)
+		} else if stoppedResponse {
+			@CompletionStopped()
 		} else if interrupted {
 			@CompletionError(chatID, "Completion was interrupted. Retry the completion.", model, tools)
 		}

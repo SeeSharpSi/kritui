@@ -72,6 +72,7 @@ type CheckpointResult struct {
 // tool result.
 type CompletionState struct {
 	Pending         bool
+	Stopped         bool
 	Model           string
 	ProviderID      int64
 	ReasoningEffort string
@@ -446,9 +447,11 @@ func checkpointPendingState(delivered []InboxItem, generated []llm.Message, fall
 	return !(last.Role == "assistant" && len(last.ToolCalls) == 0)
 }
 
-// recordCheckpointCompletionState updates only the pending flag so a crash
-// after persisting a final assistant turn does not replay it. Model and tool
-// snapshots belong to the caller's completed work and are preserved.
+// recordCheckpointCompletionState updates the pending flag so a crash after
+// persisting a final assistant turn does not replay it. A pending checkpoint is
+// a normal start and clears the stop marker; a completed checkpoint leaves any
+// marker untouched. Model and tool snapshots belong to the caller's completed
+// work and are preserved.
 func recordCheckpointCompletionState(ctx context.Context, db databaseExecutor, chatID int64, pending bool) error {
 	value := 0
 	if pending {
@@ -456,9 +459,11 @@ func recordCheckpointCompletionState(ctx context.Context, db databaseExecutor, c
 	}
 	result, err := db.ExecContext(ctx, `
 		UPDATE completion_state
-		SET pending = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+		SET pending = ?,
+			stopped = CASE WHEN ? = 1 THEN 0 ELSE stopped END,
+			updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 		WHERE chat_id = ?
-	`, value, chatID)
+	`, value, value, chatID)
 	if err != nil {
 		return fmt.Errorf("update completion state: %w", err)
 	}
@@ -470,8 +475,8 @@ func recordCheckpointCompletionState(ctx context.Context, db databaseExecutor, c
 		return nil
 	}
 	if _, err := db.ExecContext(ctx, `
-		INSERT INTO completion_state (chat_id, pending, model)
-		VALUES (?, ?, '')
+		INSERT INTO completion_state (chat_id, pending, stopped, model)
+		VALUES (?, ?, 0, '')
 	`, chatID, value); err != nil {
 		return fmt.Errorf("create completion state: %w", err)
 	}
@@ -479,6 +484,8 @@ func recordCheckpointCompletionState(ctx context.Context, db databaseExecutor, c
 }
 
 // SetCompletionState stores the durable pending-completion state for a chat.
+// The stop marker is written from state.Stopped, so a normal start using the
+// zero value clears it.
 func SetCompletionState(ctx context.Context, db databaseExecutor, chatID int64, state CompletionState) error {
 	normalized, err := normalizeCompletionState(state)
 	if err != nil {
@@ -522,6 +529,10 @@ func writeCompletionState(ctx context.Context, db databaseExecutor, chatID int64
 	if state.Pending {
 		pending = 1
 	}
+	stopped := 0
+	if state.Stopped {
+		stopped = 1
+	}
 	if state.ProviderID > 0 {
 		var providerExists int
 		if err := db.QueryRowContext(ctx, `
@@ -534,15 +545,16 @@ func writeCompletionState(ctx context.Context, db databaseExecutor, chatID int64
 		}
 	}
 	if _, err := db.ExecContext(ctx, `
-		INSERT INTO completion_state (chat_id, pending, model, provider_id, reasoning_effort)
-		VALUES (?, ?, ?, ?, ?)
+		INSERT INTO completion_state (chat_id, pending, stopped, model, provider_id, reasoning_effort)
+		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT (chat_id) DO UPDATE SET
 			pending = excluded.pending,
+			stopped = excluded.stopped,
 			model = excluded.model,
 			provider_id = excluded.provider_id,
 			reasoning_effort = excluded.reasoning_effort,
 			updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-	`, chatID, pending, state.Model, nullableProviderID(state.ProviderID), state.ReasoningEffort); err != nil {
+	`, chatID, pending, stopped, state.Model, nullableProviderID(state.ProviderID), state.ReasoningEffort); err != nil {
 		return fmt.Errorf("store completion state: %w", err)
 	}
 	if _, err := db.ExecContext(ctx, `DELETE FROM completion_state_tools WHERE chat_id = ?`, chatID); err != nil {
@@ -572,15 +584,16 @@ func GetCompletionState(ctx context.Context, db databaseExecutor, chatID int64) 
 
 	var (
 		pending    int
+		stopped    int
 		providerID sql.NullInt64
 		state      CompletionState
 	)
 	err = queryer.QueryRowContext(ctx, `
-		SELECT completion_state.pending, completion_state.model, completion_state.provider_id, completion_state.reasoning_effort
+		SELECT completion_state.pending, completion_state.stopped, completion_state.model, completion_state.provider_id, completion_state.reasoning_effort
 		FROM completion_state
 		JOIN chats ON chats.id = completion_state.chat_id
 		WHERE completion_state.chat_id = ? AND chats.user_id = ?
-	`, chatID, UserID(ctx)).Scan(&pending, &state.Model, &providerID, &state.ReasoningEffort)
+	`, chatID, UserID(ctx)).Scan(&pending, &stopped, &state.Model, &providerID, &state.ReasoningEffort)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CompletionState{}, nil
 	}
@@ -588,6 +601,7 @@ func GetCompletionState(ctx context.Context, db databaseExecutor, chatID int64) 
 		return CompletionState{}, fmt.Errorf("get completion state: %w", err)
 	}
 	state.Pending = pending == 1
+	state.Stopped = stopped == 1
 	state.ProviderID = nullSettingInt64(providerID)
 	state.Tools = []string{}
 

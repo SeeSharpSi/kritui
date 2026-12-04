@@ -28,9 +28,16 @@ type promptAdmission struct {
 	inbox     []kritui_db.InboxItem
 }
 
+var errCompletionStopping = errors.New("completion is stopping")
+
 func admitPrompt(ctx context.Context, database *sql.DB, registry *tools.Registry, request messageRequest, store *toolCallStore, content string, attachments []llm.UserAttachment, appendIDs []string, autoAppendText, submissionID, delivery string) (promptAdmission, error) {
 	store.workMu.Lock()
 	defer store.workMu.Unlock()
+	if active, ok := store.activeForUser(kritui_db.UserID(ctx), request.chatID); ok {
+		if tracker, ok := store.getForUser(kritui_db.UserID(ctx), active.requestID); ok && tracker.isStopping() {
+			return promptAdmission{}, errCompletionStopping
+		}
+	}
 	if submissionID == "" {
 		var token [16]byte
 		if _, err := rand.Read(token[:]); err != nil {
@@ -98,7 +105,7 @@ func admitPrompt(ctx context.Context, database *sql.DB, registry *tools.Registry
 	if state.Pending {
 		request.model, request.toolNames = state.Model, state.Tools
 		request.providerID, request.reasoningEffort = state.ProviderID, state.ReasoningEffort
-	} else if len(snapshot.Messages) == 0 || snapshot.Messages[len(snapshot.Messages)-1].Role != "user" {
+	} else if state.Stopped || len(snapshot.Messages) == 0 || snapshot.Messages[len(snapshot.Messages)-1].Role != "user" {
 		state = nextInboxState(items)
 		checkpoint, err := kritui_db.CheckpointCompletionWithState(ctx, database, request.chatID, snapshot, nil, "input", state)
 		if err != nil {
@@ -145,6 +152,55 @@ func admitPrompt(ctx context.Context, database *sql.DB, registry *tools.Registry
 	return admission, nil
 }
 
+func completionStopHandler(database *sql.DB, store *toolCallStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		chatID, ok := positiveID(r.PathValue("chat"))
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if !parseMessageForm(w, r, maxRetryBodyBytes) {
+			return
+		}
+		defer removeMultipartForm(r)
+		requestID := r.FormValue("request")
+		store.workMu.Lock()
+		defer store.workMu.Unlock()
+		ctx := r.Context()
+		owned, err := requireOwnedChat(ctx, database, chatID)
+		if err != nil {
+			log.Printf("check stop completion ownership: %v", err)
+			http.Error(w, "Failed to check chat.", http.StatusInternalServerError)
+			return
+		}
+		if !owned {
+			http.NotFound(w, r)
+			return
+		}
+		owner := kritui_db.UserID(ctx)
+		active, ok := store.activeForUser(owner, chatID)
+		tracker, found := store.getForUser(owner, requestID)
+		if !ok || !found || active.requestID != requestID || tracker.isStopping() {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		state, err := kritui_db.GetCompletionState(ctx, database, chatID)
+		if err == nil && state.Pending {
+			state.Pending, state.Stopped = false, true
+			err = kritui_db.SetCompletionState(ctx, database, chatID, state)
+			if err == nil {
+				tracker.stop()
+			}
+		}
+		if err != nil {
+			log.Printf("stop completion for chat %d: %v", chatID, err)
+			http.Error(w, "Failed to stop completion.", http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
 func requestForInbox(registry *tools.Registry, chatID int64, model string, providerID int64, names []string, effort string) (messageRequest, error) {
 	var builtins, remote []string
 	for _, name := range names {
@@ -164,6 +220,9 @@ func requestForInbox(registry *tools.Registry, chatID int64, model string, provi
 // runMessageCompletion owns an entire busy period. Follow-up turns start here,
 // independently of SSE subscribers or the browser that submitted them.
 func runMessageCompletion(ctx context.Context, database *sql.DB, registry *tools.Registry, request messageRequest, requestID string, tracker *toolCallTracker, store *toolCallStore, logger *log.Logger, timezone string) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	tracker.setCancel(cancel)
 	settled := false
 	terminal := ""
 	defer func() {
@@ -174,13 +233,23 @@ func runMessageCompletion(ctx context.Context, database *sql.DB, registry *tools
 		if !settled {
 			store.workMu.Lock()
 			defer store.workMu.Unlock()
-			messages, _ := kritui_db.GetMessages(ctx, database, request.chatID)
-			inbox, _ := kritui_db.GetInbox(ctx, database, request.chatID)
-			store.finish(requestID, renderCompletionFragment(ctx, templates.CompletionResult(request.chat, messages, inbox,
-				latestCompactionForDisplay(ctx, database, request.chatID)))+terminal)
+			renderCtx := context.WithoutCancel(ctx)
+			if tracker.isStopping() {
+				terminal = renderCompletionFragment(renderCtx, templates.CompletionStopped())
+			}
+			messages, _ := kritui_db.GetMessages(renderCtx, database, request.chatID)
+			inbox, _ := kritui_db.GetInbox(renderCtx, database, request.chatID)
+			store.finish(requestID, renderCompletionFragment(renderCtx, templates.CompletionResult(request.chat, messages, inbox,
+				latestCompactionForDisplay(renderCtx, database, request.chatID)))+terminal)
 		}
 	}()
-	if err := kritui_db.SetCompletionState(ctx, database, request.chatID, kritui_db.CompletionState{Pending: true, Model: request.model, ProviderID: request.providerID, Tools: request.toolNames, ReasoningEffort: request.reasoningEffort}); err != nil {
+	store.workMu.Lock()
+	err := ctx.Err()
+	if err == nil {
+		err = kritui_db.SetCompletionState(ctx, database, request.chatID, kritui_db.CompletionState{Pending: true, Model: request.model, ProviderID: request.providerID, Tools: request.toolNames, ReasoningEffort: request.reasoningEffort})
+	}
+	store.workMu.Unlock()
+	if err != nil {
 		terminal = renderCompletionFragment(ctx, templates.MessageError("Failed to prepare completion."))
 		return
 	}
@@ -191,6 +260,10 @@ func runMessageCompletion(ctx context.Context, database *sql.DB, registry *tools
 			return
 		}
 		store.workMu.Lock()
+		if ctx.Err() != nil {
+			store.workMu.Unlock()
+			return
+		}
 		snapshot, err := kritui_db.GetMessageSnapshot(ctx, database, request.chatID)
 		var next kritui_db.CheckpointResult
 		if err == nil {
@@ -381,7 +454,7 @@ func startInboxLocked(ctx context.Context, database *sql.DB, registry *tools.Reg
 		return resumedPrompt{}, err
 	}
 	if !state.Pending {
-		if len(snapshot.Messages) > 0 && snapshot.Messages[len(snapshot.Messages)-1].Role == "user" {
+		if !state.Stopped && len(snapshot.Messages) > 0 && snapshot.Messages[len(snapshot.Messages)-1].Role == "user" {
 			state.Model, err = kritui_db.GetDefaultModel(ctx, database, os.Getenv("LLM_MODEL"))
 			if err == nil {
 				state.Tools, err = kritui_db.GetChatTools(ctx, database, chatID)

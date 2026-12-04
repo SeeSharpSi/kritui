@@ -2035,7 +2035,7 @@ main {
                     margin: 0;
                 }
 
-                .tool-call-list:not(:empty)+.completion-timer {
+                .tool-call-list:not(:empty)+.completion-status {
                     margin-top: .45rem;
                 }
             }
@@ -3781,6 +3781,20 @@ main {
     }
 }
 
+.completion-status {
+    display: flex;
+    align-items: center;
+    gap: .45rem;
+    width: fit-content;
+    max-width: 100%;
+}
+
+.completion-stopped {
+    margin: .7rem 0 0;
+    color: var(--color-text-muted);
+    font: 400 11px/16px var(--font-mono);
+}
+
 .completion-timer {
     display: inline-flex;
     width: fit-content;
@@ -3789,6 +3803,42 @@ main {
     font: 500 11px/14px var(--font-mono);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
+}
+
+.completion-stop {
+    display: grid;
+    width: 1.5rem;
+    height: 1.5rem;
+    flex: 0 0 1.5rem;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    place-items: center;
+    background: transparent;
+    color: var(--color-text-muted);
+    cursor: pointer;
+    appearance: none;
+}
+
+.completion-stop svg {
+    width: 12px;
+    height: 12px;
+}
+
+.completion-stop:hover,
+.completion-stop:focus-visible {
+    background: var(--color-surface);
+    color: var(--color-text);
+}
+
+.completion-stop:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+}
+
+.completion-stop:disabled {
+    cursor: default;
+    opacity: .5;
 }
 
 .completion-timer-switch {

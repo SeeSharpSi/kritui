@@ -52,6 +52,12 @@ func messageEditErrorID(messageID int64) string {
 	return "message-edit-error-" + strconv.FormatInt(messageID, 10)
 }
 
+// completionStopVals sends the active request ID as JSON. Request IDs are
+// server-generated hex, and Quote keeps the payload valid if that changes.
+func completionStopVals(requestID string) string {
+	return `{"request":` + strconv.Quote(requestID) + `}`
+}
+
 func messageModelMeta(message llm.Message) string {
 	var parts []string
 	if message.TotalTokens != nil {
@@ -541,6 +547,7 @@ templ InboxCheckpoint(chatID string, items []kritui_db.InboxItem) {
 
 templ ClearCompletionErrors() {
 	<hx-partial hx-target="#messages > .completion-error" hx-swap="delete"></hx-partial>
+	<hx-partial hx-target="#messages > .completion-stopped" hx-swap="delete"></hx-partial>
 }
 
 templ PendingCompletion(chatID string, requestID string, model string, tools []string) {
@@ -597,31 +604,45 @@ templ pendingCompletion(chatID string, requestID string, model string, tools []s
 			>
 				@ToolCalls(view.ToolCalls, "", view.ToolErrors)
 			</div>
-			<div class="completion-timer" role="timer" aria-live="off" aria-label={ "Waiting for " + model }>
+			<div class="completion-status">
+				<div class="completion-timer" role="timer" aria-live="off" aria-label={ "Waiting for " + model }>
+					<button
+						type="button"
+						class="completion-timer-switch"
+						aria-pressed="false"
+						aria-label={ "Show or hide model " + model }
+						data-show-model="false"
+					>
+						<span class="completion-timer-track">
+							<span class="completion-timer-row completion-timer-elapsed">
+								<span data-elapsed-hours hidden>
+									@RollingNumberValue("0", 0, "")
+									<span class="completion-timer-unit">h</span>
+								</span>
+								<span data-elapsed-minutes hidden>
+									@RollingNumberValue("0", 0, "")
+									<span class="completion-timer-unit">m</span>
+								</span>
+								<span class="completion-timer-number">
+									@RollingNumberValue("0", 0, "")
+								</span>
+								<span class="completion-timer-unit" data-elapsed-unit>ms</span>
+							</span>
+							<span class="completion-timer-row completion-timer-model" aria-hidden="true">{ model }</span>
+						</span>
+					</button>
+				</div>
 				<button
 					type="button"
-					class="completion-timer-switch"
-					aria-pressed="false"
-					aria-label={ "Show or hide model " + model }
-					data-show-model="false"
+					class="completion-stop"
+					hx-post={ "/chats/" + chatID + "/completion/stop" }
+					hx-vals={ completionStopVals(requestID) }
+					hx-swap="none"
+					hx-disable="this"
+					aria-label="Stop response"
+					title="Stop response"
 				>
-					<span class="completion-timer-track">
-						<span class="completion-timer-row completion-timer-elapsed">
-							<span data-elapsed-hours hidden>
-								@RollingNumberValue("0", 0, "")
-								<span class="completion-timer-unit">h</span>
-							</span>
-							<span data-elapsed-minutes hidden>
-								@RollingNumberValue("0", 0, "")
-								<span class="completion-timer-unit">m</span>
-							</span>
-							<span class="completion-timer-number">
-								@RollingNumberValue("0", 0, "")
-							</span>
-							<span class="completion-timer-unit" data-elapsed-unit>ms</span>
-						</span>
-						<span class="completion-timer-row completion-timer-model" aria-hidden="true">{ model }</span>
-					</span>
+					@Icon("M6 6h12v12H6z")
 				</button>
 			</div>
 		</div>
@@ -637,6 +658,12 @@ templ MessageError(message string) {
 	<article class="message" role="alert">
 		<div class="message-content plain-text">{ message }</div>
 	</article>
+}
+
+// CompletionStopped marks a completion the user stopped without showing the
+// interrupted-completion retry fallback.
+templ CompletionStopped() {
+	<p class="completion-stopped" role="status">Response stopped.</p>
 }
 
 templ CompletionError(chatID string, message string, model string, tools []string) {

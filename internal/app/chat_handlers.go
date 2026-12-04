@@ -264,6 +264,7 @@ func homeHandler(database *sql.DB, toolRegistry *tools.Registry, commandRegistry
 			CompletionStarted:         completion.started,
 			CompletionStartedAt:       completion.startedAt,
 			CompletionInterrupted:     completionState.Pending && !completionActive,
+			CompletionStopped:         completionState.Stopped && !completionActive,
 			Inbox:                     inbox,
 			CommandDefinitions:        commandRegistry.Definitions(),
 			Theme:                     renderSettings.theme,
@@ -511,7 +512,8 @@ func chatStateHandler(database *sql.DB, toolCalls *toolCallStore) http.HandlerFu
 			return
 		}
 
-		interrupted := !active && (completionState.Pending || len(messages) > 0 && messages[len(messages)-1].Role == "user")
+		stopped := !active && completionState.Stopped
+		interrupted := !active && !stopped && (completionState.Pending || len(messages) > 0 && messages[len(messages)-1].Role == "user")
 		model, tools := completion.model, completion.tools
 		if !active && completionState.Pending {
 			model, tools = completionState.Model, completionState.Tools
@@ -538,7 +540,7 @@ func chatStateHandler(database *sql.DB, toolCalls *toolCallStore) http.HandlerFu
 		var snapshot bytes.Buffer
 		chat := strconv.FormatInt(chatID, 10)
 		compactionView := latestCompactionForDisplay(r.Context(), database, chatID)
-		if err := templates.ChatStateSnapshotStarted(chat, messages, inbox, compactionView, completion.requestID, model, tools, completion.startedAt, active, interrupted).Render(r.Context(), &snapshot); err != nil {
+		if err := templates.ChatStateSnapshotStarted(chat, messages, inbox, compactionView, completion.requestID, model, tools, completion.startedAt, active, interrupted, stopped).Render(r.Context(), &snapshot); err != nil {
 			log.Printf("render chat state snapshot: %v", err)
 			renderPageError(w, r, http.StatusInternalServerError, "Failed to render chat state.")
 			return

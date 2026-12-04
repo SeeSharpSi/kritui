@@ -498,6 +498,194 @@ func inboxTestPending(t *testing.T, items []kritui_db.InboxItem, wantSubmissions
 	}
 }
 
+func TestStopCompletionKeepsCheckpointAndContinuesWithNewPrompt(t *testing.T) {
+	database := openTestDatabase(t)
+	ctx := context.Background()
+	const model = "inbox-model"
+	chatID := seedChat(t, database, "Stop test", []string{"inbox_test_probe"}, nil)
+	otherChatID := seedChat(t, database, "Other chat", nil, nil)
+	registry := inboxTestRegistry(t)
+	cancelled := make(chan struct{})
+	release := make(chan struct{})
+	provider := newInboxTestProvider(t, func(index int, _ inboxTestProviderRequest, r *http.Request, w http.ResponseWriter) {
+		switch index {
+		case 0:
+			inboxTestWriteToolCalls(w, inboxTestToolCall{ID: "saved-call", Name: "inbox_test_probe", Key: "saved"})
+		case 1:
+			select {
+			case <-r.Context().Done():
+				close(cancelled)
+			case <-release:
+			}
+		case 2:
+			inboxTestWriteFinal(w, "Continued answer")
+		default:
+			http.Error(w, "unexpected provider request", http.StatusInternalServerError)
+		}
+	})
+	defer close(release)
+	inboxTestUseProvider(t, provider, model)
+	store := newToolCallStore()
+	message := messageHandler(database, registry, newTestCommandRegistry(t, database), store)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /chats/{chat}/completion/stop", completionStopHandler(database, store))
+	mux.HandleFunc("GET /chats/{chat}/state", chatStateHandler(database, store))
+	submit := func(text string) string {
+		return inboxTestSubmitInitial(t, message, chatID, url.Values{
+			"message": {text}, "model": {model}, "tool": {"inbox_test_probe"},
+		})
+	}
+	stop := func(id int64, requestID string) {
+		t.Helper()
+		response := postForm(t, mux, fmt.Sprintf("/chats/%d/completion/stop", id), url.Values{"request": {requestID}})
+		if response.Code != http.StatusNoContent {
+			t.Fatalf("stop status = %d; %s", response.Code, response.Body.String())
+		}
+	}
+
+	requestID := submit("Original question")
+	provider.waitForRequest(t, 1)
+	provider.waitForRequest(t, 2)
+	before := inboxTestMessages(t, ctx, database, chatID)
+	if len(before) != 3 || before[2].Role != "tool" {
+		t.Fatalf("expected a saved tool batch before stop: %v", inboxTestSignatures(before))
+	}
+	stop(otherChatID, requestID)
+	stop(chatID, "stale-request")
+	foreign, err := kritui_db.CreateUser(ctx, database, "stop-test-other", "unused")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignRequest := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/chats/%d/completion/stop", chatID),
+		strings.NewReader(url.Values{"request": {requestID}}.Encode()))
+	foreignRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	foreignResponse := httptest.NewRecorder()
+	mux.ServeHTTP(foreignResponse, foreignRequest.WithContext(kritui_db.WithUser(ctx, foreign.ID)))
+	if foreignResponse.Code != http.StatusNotFound {
+		t.Fatalf("foreign stop status = %d, want 404", foreignResponse.Code)
+	}
+	state, err := kritui_db.GetCompletionState(ctx, database, chatID)
+	if err != nil || !state.Pending || state.Stopped {
+		t.Fatalf("mismatched stop changed active state: %+v, %v", state, err)
+	}
+
+	stop(chatID, requestID)
+	select {
+	case <-cancelled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stop did not cancel the in-flight provider request")
+	}
+	terminal := waitForCompletionResult(t, store, requestID)
+	requireContains(t, terminal, "Response stopped.")
+	requireNotContains(t, terminal, "Completion was interrupted", "Diagnostic ID")
+	after := inboxTestMessages(t, ctx, database, chatID)
+	if !slices.Equal(inboxTestSignatures(before), inboxTestSignatures(after)) {
+		t.Fatalf("stop changed saved history: %v", inboxTestSignatures(after))
+	}
+	state, err = kritui_db.GetCompletionState(ctx, database, chatID)
+	if err != nil || state.Pending || !state.Stopped {
+		t.Fatalf("stopped state = %+v, %v", state, err)
+	}
+	reload := httptest.NewRecorder()
+	mux.ServeHTTP(reload, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/chats/%d/state", chatID), nil))
+	requireContains(t, reload.Body.String(), "Response stopped.")
+	requireNotContains(t, reload.Body.String(), "Completion was interrupted")
+
+	nextID := submit("Continue with this prompt")
+	next := provider.waitForRequest(t, 3)
+	if inboxTestMessageIndex(next.Messages, "user", "Original question") < 0 ||
+		inboxTestMessageIndex(next.Messages, "tool", "probe:saved") < 0 ||
+		inboxTestMessageIndex(next.Messages, "user", "Continue with this prompt") != len(next.Messages)-1 {
+		t.Fatalf("next request lost the stopped turn or new prompt: %v", inboxTestSignatures(next.Messages))
+	}
+	requireContains(t, waitForCompletionResult(t, store, nextID), "Continued answer")
+	state, err = kritui_db.GetCompletionState(ctx, database, chatID)
+	if err != nil || state.Pending || state.Stopped {
+		t.Fatalf("finished state = %+v, %v", state, err)
+	}
+}
+
+type stopTestTool struct {
+	firstStarted chan struct{}
+	release      chan struct{}
+	secondRan    atomic.Bool
+}
+
+func (*stopTestTool) Definition() tools.Definition {
+	return (inboxTestProbeTool{}).Definition()
+}
+
+func (tool *stopTestTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
+	if strings.Contains(string(args), `"first"`) {
+		close(tool.firstStarted)
+		select {
+		case <-ctx.Done():
+		case <-tool.release:
+		}
+		// Conservatively assume a tool can finish successfully just as Stop is clicked.
+		return "First tool result", nil
+	}
+	tool.secondRan.Store(true)
+	return "Unexpected tool result", nil
+}
+
+func TestStopCompletionCancelsRunningToolAndKeepsUnansweredPrompt(t *testing.T) {
+	database := openTestDatabase(t)
+	ctx := context.Background()
+	const model = "inbox-model"
+	chatID := seedChat(t, database, "Stop during tool", []string{"inbox_test_probe"}, nil)
+	tool := &stopTestTool{firstStarted: make(chan struct{}), release: make(chan struct{})}
+	defer close(tool.release)
+	registry, err := tools.NewRegistry(tool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := newInboxTestProvider(t, func(index int, _ inboxTestProviderRequest, _ *http.Request, w http.ResponseWriter) {
+		if index == 0 {
+			inboxTestWriteToolCalls(w,
+				inboxTestToolCall{ID: "first", Name: "inbox_test_probe", Key: "first"},
+				inboxTestToolCall{ID: "second", Name: "inbox_test_probe", Key: "second"})
+			return
+		}
+		inboxTestWriteFinal(w, "Follow-up answer")
+	})
+	inboxTestUseProvider(t, provider, model)
+	store := newToolCallStore()
+	message := messageHandler(database, registry, newTestCommandRegistry(t, database), store)
+	submit := func(text string) string {
+		return inboxTestSubmitInitial(t, message, chatID, url.Values{
+			"message": {text}, "model": {model}, "tool": {"inbox_test_probe"},
+		})
+	}
+	requestID := submit("Prompt without an answer")
+	select {
+	case <-tool.firstStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("tool did not start")
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /chats/{chat}/completion/stop", completionStopHandler(database, store))
+	response := postForm(t, mux, fmt.Sprintf("/chats/%d/completion/stop", chatID), url.Values{"request": {requestID}})
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("stop status = %d; %s", response.Code, response.Body.String())
+	}
+	requireContains(t, waitForCompletionResult(t, store, requestID), "Response stopped.")
+	if tool.secondRan.Load() {
+		t.Fatal("tool execution continued after the stop")
+	}
+	messages := inboxTestMessages(t, ctx, database, chatID)
+	if len(messages) != 1 || messages[0].Content != "Prompt without an answer" {
+		t.Fatalf("stop changed the original prompt or saved an incomplete tool batch: %v", inboxTestSignatures(messages))
+	}
+	nextID := submit("Follow up")
+	next := provider.waitForRequest(t, 2)
+	if inboxTestMessageIndex(next.Messages, "user", "Prompt without an answer") < 0 ||
+		inboxTestMessageIndex(next.Messages, "user", "Follow up") != len(next.Messages)-1 {
+		t.Fatalf("next request did not include both prompts: %v", inboxTestSignatures(next.Messages))
+	}
+	requireContains(t, waitForCompletionResult(t, store, nextID), "Follow-up answer")
+}
+
 func TestInboxQueueFIFOAfterActiveTurnWithToolRound(t *testing.T) {
 	database := openTestDatabase(t)
 	ctx := context.Background()

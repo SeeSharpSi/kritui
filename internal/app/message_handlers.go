@@ -147,7 +147,7 @@ func messageHandler(database *sql.DB, registry *tools.Registry, commandRegistry 
 			if parsedCommand.Name == "undo" || parsedCommand.Name == "redo" {
 				state, stateErr := kritui_db.GetCompletionState(r.Context(), database, chatID)
 				if stateErr == nil {
-					state.Pending = false
+					state.Pending, state.Stopped = false, false
 					stateErr = kritui_db.SetCompletionState(r.Context(), database, chatID, state)
 				}
 				if stateErr != nil {
@@ -215,6 +215,8 @@ func messageHandler(database *sql.DB, registry *tools.Registry, commandRegistry 
 				renderMessageError(w, r, http.StatusRequestEntityTooLarge, "Message with prompt appends is too large.")
 			case errors.Is(err, kritui_db.ErrInboxFull):
 				renderMessageError(w, r, http.StatusConflict, "Prompt inbox is full. Remove pending prompts before adding more.")
+			case errors.Is(err, errCompletionStopping):
+				renderMessageError(w, r, http.StatusConflict, "The response is still stopping. Send again once it stops.")
 			default:
 				log.Printf("store user message: %v", err)
 				renderMessageError(w, r, http.StatusInternalServerError, "Failed to store message.")
@@ -753,6 +755,9 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 	conversation.SetRoundBoundary(func(boundaryContext context.Context, boundary llm.ConversationBoundary) (llm.ConversationInput, error) {
 		toolCalls.workMu.Lock()
 		defer toolCalls.workMu.Unlock()
+		if err := boundaryContext.Err(); err != nil {
+			return llm.ConversationInput{}, err
+		}
 		checkpoint, err := kritui_db.CheckpointCompletion(boundaryContext, database, request.chatID, snapshot, boundary.Generated, "steer")
 		if err != nil {
 			return llm.ConversationInput{}, err
@@ -812,6 +817,9 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 	}
 	completionErr := conversation.Complete(completionContext)
 	if completionErr != nil {
+		if tracker.isStopping() {
+			return
+		}
 		log.Printf("completion %s: complete message: %v", requestID, completionErr)
 		message := completionErrorMessage(completionErr)
 		if errors.Is(completionErr, kritui_db.ErrConversationConflict) {
@@ -994,7 +1002,7 @@ func messageRetryHandler(database *sql.DB, registry *tools.Registry, toolCalls *
 			renderMessageError(w, r, http.StatusInternalServerError, "Failed to load completion state.")
 			return
 		}
-		if role != "user" && !state.Pending {
+		if state.Stopped || (role != "user" && !state.Pending) {
 			renderMessageError(w, r, http.StatusConflict, "No message is waiting for completion.")
 			return
 		}
