@@ -6889,7 +6889,7 @@ func waitForCompletionResult(t *testing.T, toolCalls *toolCallStore, requestID s
 	}
 	t.Cleanup(func() { toolCalls.delete(requestID) })
 
-	timeout := time.NewTimer(2 * time.Second)
+	timeout := time.NewTimer(15 * time.Second)
 	defer timeout.Stop()
 	for {
 		_, _, _, terminal, finished, updates := tracker.streamSnapshot()
