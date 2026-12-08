@@ -108,6 +108,15 @@ func TestStaticHandlerServesVersionedAssetsWithImmutableCache(t *testing.T) {
 	if body := response.Body.String(); !strings.Contains(body, "registerExtension") {
 		t.Errorf("body does not contain registerExtension")
 	}
+
+	versioned := httptest.NewRecorder()
+	staticHandler(staticFiles).ServeHTTP(versioned, httptest.NewRequest(http.MethodGet, "/static/v"+templates.StaticAssetVersion+"/htmx.min.js", nil))
+	if status := versioned.Code; status != http.StatusOK {
+		t.Fatalf("versioned status = %d, want %d", status, http.StatusOK)
+	}
+	if body := versioned.Body.String(); !strings.Contains(body, "registerExtension") {
+		t.Errorf("versioned body does not contain registerExtension")
+	}
 }
 
 func TestStaticStylesDefineGlobalRequestOverlay(t *testing.T) {
@@ -414,12 +423,12 @@ func TestHomeHandlerRendersStoredMessages(t *testing.T) {
 		`class="message-edit-toggle"`,
 		`hx-put="/chats/8/messages/1"`,
 		`hx-include="[form='message-form'][name='model']:checked, [form='message-form'][name='reasoning_effort']:checked, [form='message-form'][name='tool']:checked, [form='message-form'][name='append']:checked"`,
-		`/static/htmx.min.js?v=`+templates.StaticAssetVersion,
-		`/static/hx-sse.js?v=`+templates.StaticAssetVersion,
-		`/static/rolling-number.min.js?v=`+templates.StaticAssetVersion,
-		`/static/rolling-number.min.css?v=`+templates.StaticAssetVersion,
-		`/static/app.js?v=`+templates.StaticAssetVersion,
-		`/static/styles.css?v=`+templates.StaticAssetVersion,
+		`/static/v`+templates.StaticAssetVersion+`/htmx.min.js`,
+		`/static/v`+templates.StaticAssetVersion+`/hx-sse.js`,
+		`/static/v`+templates.StaticAssetVersion+`/rolling-number.min.js`,
+		`/static/v`+templates.StaticAssetVersion+`/rolling-number.min.css`,
+		`/static/v`+templates.StaticAssetVersion+`/app.js`,
+		`/static/v`+templates.StaticAssetVersion+`/styles.css`,
 		`<body hx-indicator:inherited="global #request-overlay">`,
 		`<div id="request-overlay" class="request-overlay htmx-indicator" role="status" aria-live="polite" aria-label="Loading">`,
 		`<span class="braille-spinner" aria-hidden="true"></span>`,
@@ -431,10 +440,10 @@ func TestHomeHandlerRendersStoredMessages(t *testing.T) {
 		`class="tool-call-toggle"`,
 		`aria-expanded="false"`,
 	)
-	rollingCSS := strings.Index(response.Body.String(), `/static/rolling-number.min.css?v=`)
-	appCSS := strings.Index(response.Body.String(), `/static/styles.css?v=`)
-	rollingJS := strings.Index(response.Body.String(), `/static/rolling-number.min.js?v=`)
-	appJS := strings.Index(response.Body.String(), `/static/app.js?v=`)
+	rollingCSS := strings.Index(response.Body.String(), `/static/v`+templates.StaticAssetVersion+`/rolling-number.min.css`)
+	appCSS := strings.Index(response.Body.String(), `/static/v`+templates.StaticAssetVersion+`/styles.css`)
+	rollingJS := strings.Index(response.Body.String(), `/static/v`+templates.StaticAssetVersion+`/rolling-number.min.js`)
+	appJS := strings.Index(response.Body.String(), `/static/v`+templates.StaticAssetVersion+`/app.js`)
 	if rollingCSS < 0 || appCSS < 0 || rollingCSS > appCSS {
 		t.Errorf("rolling-number stylesheet must load before app stylesheet")
 	}

@@ -284,8 +284,33 @@ func staticHandler(files fs.FS) http.Handler {
 	fileServer := http.FileServer(http.FS(files))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", staticAssetCacheControl)
+		if unversioned, ok := unversionedStaticPath(r.URL.Path); ok {
+			request := r.Clone(r.Context())
+			request.URL.Path = unversioned
+			fileServer.ServeHTTP(w, request)
+			return
+		}
 		fileServer.ServeHTTP(w, r)
 	})
+}
+
+// unversionedStaticPath removes the /static/v<digits>/ prefix from a versioned
+// asset path so proxies that ignore query strings cannot serve stale files.
+func unversionedStaticPath(path string) (string, bool) {
+	rest, ok := strings.CutPrefix(path, "/static/v")
+	if !ok {
+		return "", false
+	}
+	slash := strings.IndexByte(rest, '/')
+	if slash <= 0 {
+		return "", false
+	}
+	for _, char := range rest[:slash] {
+		if char < '0' || char > '9' {
+			return "", false
+		}
+	}
+	return "/static/" + rest[slash+1:], true
 }
 
 func faviconHandler(files fs.FS) http.HandlerFunc {

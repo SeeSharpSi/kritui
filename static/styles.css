@@ -3784,7 +3784,7 @@ main {
 .completion-status {
     display: flex;
     align-items: center;
-    gap: .45rem;
+    gap: .2rem;
     width: fit-content;
     max-width: 100%;
 }
@@ -3816,18 +3816,18 @@ main {
     place-items: center;
     background: transparent;
     color: var(--color-text-muted);
+    line-height: 0;
     cursor: pointer;
     appearance: none;
 }
 
 .completion-stop svg {
-    width: 12px;
-    height: 12px;
+    width: 16px;
+    height: 16px;
 }
 
 .completion-stop:hover,
 .completion-stop:focus-visible {
-    background: var(--color-surface);
     color: var(--color-text);
 }
 

@@ -2,18 +2,23 @@ package templates
 
 import (
 	"strconv"
+	"strings"
 
 	"seesharpsi/kritui/themes"
 )
 
-const staticAssetVersion = "129"
+const staticAssetVersion = "130"
 
-// StaticAssetVersion is the cache-busting query value appended to embedded
-// static asset URLs. Tests use it so bumping the version cannot break them.
+// StaticAssetVersion is the cache-busting path segment for embedded static
+// assets. Tests use it so bumping the version cannot break them.
 const StaticAssetVersion = staticAssetVersion
 
 func staticAsset(path string) string {
-	return path + "?v=" + staticAssetVersion
+	relative, ok := strings.CutPrefix(path, "/static/")
+	if !ok {
+		return path + "?v=" + staticAssetVersion
+	}
+	return "/static/v" + staticAssetVersion + "/" + relative
 }
 
 templ RollingNumberValue(value string, digits int, key string) {
