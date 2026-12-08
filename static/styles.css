@@ -3842,6 +3842,7 @@ main {
 }
 
 .completion-timer-switch {
+    position: relative;
     display: block;
     min-width: 0;
     max-width: 100%;
@@ -3885,9 +3886,19 @@ main {
 }
 
 .completion-timer-model {
+    position: absolute;
+    top: 0;
+    left: 0;
     display: block;
     overflow: hidden;
+    visibility: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.completion-timer-switch[data-show-model="true"] .completion-timer-model {
+    position: static;
+    visibility: visible;
 }
 
 @media (prefers-reduced-motion: reduce) {
