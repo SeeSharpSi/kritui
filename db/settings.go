@@ -69,9 +69,10 @@ type settingWriter interface {
 }
 
 // SettingsUpdate describes the desired settings for one atomic save.
-// Nil PromptAppends, MCPServers, GitHosts, Ntfy, LLM, ToolResultElision,
-// TitleGeneration, ReasoningEffort, TitleReasoningEffort, SystemPrompt, or
-// CompactionPrompt values, and an empty Theme, leave those settings untouched.
+// Nil PromptAppends, ToolPrompts, MCPServers, GitHosts, Ntfy, LLM,
+// ToolResultElision, TitleGeneration, ReasoningEffort, TitleReasoningEffort,
+// SystemPrompt, or CompactionPrompt values, and an empty Theme, leave those
+// settings untouched.
 type SettingsUpdate struct {
 	Model                   string
 	ReasoningEffort         *string
@@ -79,6 +80,7 @@ type SettingsUpdate struct {
 	MaxToolRounds           int
 	DefaultTools            []string
 	PromptAppends           []PromptAppend
+	ToolPrompts             map[string]string
 	MCPServers              []MCPServerUpdate
 	GitHosts                []GitHostUpdate
 	Ntfy                    *NtfySettingsUpdate
@@ -221,6 +223,11 @@ func SaveSettings(ctx context.Context, db *sql.DB, update SettingsUpdate) error 
 	}
 	if update.PromptAppends != nil {
 		if err := setPromptAppends(ctx, tx, update.PromptAppends); err != nil {
+			return err
+		}
+	}
+	if update.ToolPrompts != nil {
+		if err := SetToolPrompts(ctx, tx, update.ToolPrompts); err != nil {
 			return err
 		}
 	}

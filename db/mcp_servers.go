@@ -411,6 +411,9 @@ func setMCPServers(ctx context.Context, db mcpServerStore, updates []MCPServerUp
 		`, capability, userID); err != nil {
 			return fmt.Errorf("prune chat tool %q: %w", capability, err)
 		}
+		if _, err := db.ExecContext(ctx, `DELETE FROM tool_prompts WHERE user_id = ? AND tool = ?`, userID, capability); err != nil {
+			return fmt.Errorf("prune tool prompt %q: %w", capability, err)
+		}
 	}
 	return nil
 }

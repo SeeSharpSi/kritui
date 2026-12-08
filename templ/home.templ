@@ -51,6 +51,7 @@ type HomeData struct {
 	Tools                    []string
 	EnabledTools             []string
 	DefaultTools             []string
+	ToolPrompts              map[string]string
 	MCPServers               []kritui_db.MCPServer
 	GitHosts                 []kritui_db.GitHost
 	PromptAppends            []kritui_db.PromptAppend
@@ -114,6 +115,7 @@ templ Home(data HomeData) {
 									ToolResultElision:        data.ToolResultElision,
 									ToolNames:                data.Tools,
 									DefaultTools:             data.DefaultTools,
+									ToolPrompts:              data.ToolPrompts,
 									MCPServers:               data.MCPServers,
 									GitHosts:                 data.GitHosts,
 									PromptAppends:            data.PromptAppends,

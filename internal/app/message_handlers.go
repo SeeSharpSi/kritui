@@ -67,8 +67,9 @@ const (
 	maxImagePixels               = 40_000_000
 	maxCompletionBodyBytes int64 = 16 << 10
 	maxRetryBodyBytes      int64 = 16 << 10
-	// accommodates 32 prompt appends of 16 KiB each plus form overhead
-	maxSettingsBodyBytes int64 = 1 << 20
+	// accommodates 32 prompt appends and 36 tool prompts of 16 KiB each plus
+	// form overhead
+	maxSettingsBodyBytes int64 = 2 << 20
 	maxRenameBodyBytes   int64 = 16 << 10
 	maxChatTitleRunes          = 120
 )
@@ -1216,7 +1217,7 @@ func persistUserMessage(ctx context.Context, database *sql.DB, chatID int64, mes
 	if err := validateMessageMCPTools(ctx, tx, tools); err != nil {
 		return persistedUserMessage{}, err
 	}
-	selectedAppends, err := selectMessageAppends(ctx, tx, message, appendIDs)
+	selectedAppends, appendTexts, err := selectMessageAppends(ctx, tx, message, appendIDs, tools)
 	if err != nil {
 		return persistedUserMessage{}, err
 	}
@@ -1241,7 +1242,7 @@ func persistUserMessage(ctx context.Context, database *sql.DB, chatID int64, mes
 		Role:              "user",
 		Content:           message,
 		Attachments:       attachments,
-		PromptAppendTexts: promptAppendTexts(selectedAppends),
+		PromptAppendTexts: appendTexts,
 	})
 	if err != nil {
 		return persistedUserMessage{}, fmt.Errorf("insert user message: %w", err)
@@ -1262,7 +1263,7 @@ func editUserMessage(ctx context.Context, database *sql.DB, chatID, messageID in
 	if err := validateMessageMCPTools(ctx, tx, tools); err != nil {
 		return err
 	}
-	selectedAppends, err := selectMessageAppends(ctx, tx, message, appendIDs)
+	selectedAppends, appendTexts, err := selectMessageAppends(ctx, tx, message, appendIDs, tools)
 	if err != nil {
 		return err
 	}
@@ -1270,9 +1271,11 @@ func editUserMessage(ctx context.Context, database *sql.DB, chatID, messageID in
 	if err != nil {
 		return err
 	}
-	appendTexts := promptAppendTexts(selectedAppends)
 	if slices.Contains(existingAppendTexts, kritui_db.PDFImagesAppendText()) {
 		appendTexts = appendPromptAppendText(appendTexts, kritui_db.PDFImagesAppendText())
+	}
+	if oversized := appendPromptText(message, appendTexts); int64(len([]byte(oversized))) > maxMessageBodyBytes {
+		return errPromptAppendTooLarge
 	}
 	if err := kritui_db.ReplaceUserMessage(ctx, tx, chatID, messageID, llm.Message{
 		Role:              "user",
@@ -1319,22 +1322,32 @@ func validateMessageMCPTools(ctx context.Context, database *sql.Tx, names []stri
 	return nil
 }
 
-func selectMessageAppends(ctx context.Context, database *sql.Tx, message string, appendIDs []string) ([]kritui_db.PromptAppend, error) {
+func selectMessageAppends(ctx context.Context, database *sql.Tx, message string, appendIDs, toolNames []string) ([]kritui_db.PromptAppend, []string, error) {
 	var selectedAppends []kritui_db.PromptAppend
 	if len(appendIDs) > 0 {
 		promptAppends, err := kritui_db.GetPromptAppends(ctx, database)
 		if err != nil {
-			return nil, fmt.Errorf("get prompt appends: %w", err)
+			return nil, nil, fmt.Errorf("get prompt appends: %w", err)
 		}
 		selectedAppends, err = kritui_db.SelectPromptAppends(promptAppends, appendIDs)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", errInvalidAppendSelection, err)
+			return nil, nil, fmt.Errorf("%w: %v", errInvalidAppendSelection, err)
 		}
 	}
-	if oversized := appendPromptText(message, promptAppendTexts(selectedAppends)); int64(len([]byte(oversized))) > maxMessageBodyBytes {
-		return nil, errPromptAppendTooLarge
+	appendTexts := promptAppendTexts(selectedAppends)
+	if len(toolNames) > 0 {
+		toolPrompts, err := kritui_db.GetToolPrompts(ctx, database)
+		if err != nil {
+			return nil, nil, fmt.Errorf("get tool prompts: %w", err)
+		}
+		for _, text := range kritui_db.ToolPromptTexts(toolPrompts, toolNames) {
+			appendTexts = appendPromptAppendText(appendTexts, text)
+		}
 	}
-	return selectedAppends, nil
+	if oversized := appendPromptText(message, appendTexts); int64(len([]byte(oversized))) > maxMessageBodyBytes {
+		return nil, nil, errPromptAppendTooLarge
+	}
+	return selectedAppends, appendTexts, nil
 }
 
 func appendPromptText(message string, texts []string) string {

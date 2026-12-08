@@ -40,6 +40,7 @@ type SettingsPanelData struct {
 	ToolResultElision           llm.ToolResultElisionConfig
 	ToolNames                   []string
 	DefaultTools                []string
+	ToolPrompts                 map[string]string
 	MCPServers                  []kritui_db.MCPServer
 	GitHosts                    []kritui_db.GitHost
 	GitHostsOpen                bool
@@ -61,7 +62,7 @@ type SettingsPanelData struct {
 	SelectedTheme               themes.Theme
 }
 
-templ MCPServerEditor(server kritui_db.MCPServer, enabledByDefault bool, clearAuthorization bool) {
+templ MCPServerEditor(server kritui_db.MCPServer, enabledByDefault bool, clearAuthorization bool, prompt string) {
 	<fieldset class="settings-mcp-server">
 		<legend>{ server.Name }</legend>
 		<input type="hidden" name="mcp_id" value={ server.ID }/>
@@ -76,6 +77,10 @@ templ MCPServerEditor(server kritui_db.MCPServer, enabledByDefault bool, clearAu
 		<div class="settings-mcp-field">
 			<label for={ "mcp-url-" + server.ID }>Streamable HTTP URL</label>
 			<input id={ "mcp-url-" + server.ID } type="url" name={ "mcp_url_" + server.ID } value={ server.URL } maxlength="2048" placeholder="https://example.com/mcp" required/>
+		</div>
+		<div class="settings-mcp-field">
+			<label for={ "mcp-prompt-" + server.ID }>Tool prompt</label>
+			<textarea id={ "mcp-prompt-" + server.ID } name={ "mcp_prompt_" + server.ID } rows="3" placeholder="Appended when this MCP server is enabled for a message.">{ prompt }</textarea>
 		</div>
 		<div class="settings-mcp-field">
 			<label for={ "mcp-authorization-" + server.ID }>Bearer token</label>
@@ -550,15 +555,18 @@ templ SettingsPage(data SettingsPanelData) {
 					<div class="settings-field">
 						<div class="settings-field-copy">
 							<h3 id="default-tools-heading">Default tools</h3>
-							<p class="settings-help">Preselected for each new chat. Select any combination.</p>
+							<p class="settings-help">Preselected for each new chat. Tool prompts are appended whenever that tool is enabled for a message.</p>
 						</div>
 						<div class="settings-tool-control">
 							<div class="settings-tool-options" role="group" aria-labelledby="default-tools-heading">
 								for _, tool := range data.ToolNames {
-									<label class="settings-tool-option">
-										<input type="checkbox" role="switch" name="default_tool" value={ tool } if slices.Contains(data.DefaultTools, tool) { checked }/>
-										<span>{ tool }</span>
-									</label>
+									<div class="settings-tool-prompt">
+										<label class="settings-tool-option">
+											<input type="checkbox" role="switch" name="default_tool" value={ tool } if slices.Contains(data.DefaultTools, tool) { checked }/>
+											<span>{ tool }</span>
+										</label>
+										<textarea name={ "tool_prompt_" + tool } rows="2" aria-label={ "Tool prompt for " + tool } placeholder="Appended when this tool is enabled">{ data.ToolPrompts[tool] }</textarea>
+									</div>
 								}
 							</div>
 						</div>
@@ -708,7 +716,7 @@ templ SettingsPage(data SettingsPanelData) {
 				</summary>
 				<div id="mcp-server-list" class="settings-mcp-list">
 					for _, server := range data.MCPServers {
-						@MCPServerEditor(server, slices.Contains(data.DefaultTools, kritui_db.MCPServerCapability(server.ID)), slices.Contains(data.ClearMCPAuthorizationIDs, server.ID))
+						@MCPServerEditor(server, slices.Contains(data.DefaultTools, kritui_db.MCPServerCapability(server.ID)), slices.Contains(data.ClearMCPAuthorizationIDs, server.ID), data.ToolPrompts[kritui_db.MCPServerCapability(server.ID)])
 					}
 				</div>
 				<div class="settings-section-actions settings-mcp-actions">

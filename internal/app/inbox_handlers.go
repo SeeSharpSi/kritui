@@ -53,11 +53,11 @@ func admitPrompt(ctx context.Context, database *sql.DB, registry *tools.Registry
 	if err := validateMessageMCPTools(ctx, tx, request.toolNames); err != nil {
 		return promptAdmission{}, err
 	}
-	appends, err := selectMessageAppends(ctx, tx, content, appendIDs)
+	appends, appendTexts, err := selectMessageAppends(ctx, tx, content, appendIDs, request.toolNames)
 	if err != nil {
 		return promptAdmission{}, err
 	}
-	appendTexts := appendPromptAppendText(promptAppendTexts(appends), autoAppendText)
+	appendTexts = appendPromptAppendText(appendTexts, autoAppendText)
 	if oversized := appendPromptText(content, appendTexts); int64(len([]byte(oversized))) > maxMessageBodyBytes {
 		return promptAdmission{}, errPromptAppendTooLarge
 	}

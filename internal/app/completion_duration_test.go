@@ -30,7 +30,7 @@ func TestMigrateDatabaseAddsCompletionDurationFromVersion41(t *testing.T) {
 	previous := strings.Replace(schema, messagesColumn, "", 1)
 	previous = strings.Replace(previous, settingsColumn, "", 1)
 	previous = strings.Replace(previous, stoppedColumn, "", 1)
-	previous = strings.Replace(previous, "PRAGMA user_version = 43;", "PRAGMA user_version = 41;", 1)
+	previous = strings.Replace(previous, "PRAGMA user_version = 44;", "PRAGMA user_version = 41;", 1)
 	if _, err := database.Exec(previous); err != nil {
 		t.Fatalf("initialize version 41 database: %v", err)
 	}
@@ -73,7 +73,7 @@ func TestMigrateDatabaseAddsCompletionStoppedFromVersion42(t *testing.T) {
 		t.Fatal("schema does not contain completion stopped column")
 	}
 	previous := strings.Replace(schema, column, "", 1)
-	previous = strings.Replace(previous, "PRAGMA user_version = 43;", "PRAGMA user_version = 42;", 1)
+	previous = strings.Replace(previous, "PRAGMA user_version = 44;", "PRAGMA user_version = 42;", 1)
 	if strings.Contains(previous, "stopped INTEGER") || !strings.Contains(previous, "PRAGMA user_version = 42;") {
 		t.Fatal("failed to build version 42 fixture")
 	}

@@ -254,6 +254,7 @@ func homeHandler(database *sql.DB, toolRegistry *tools.Registry, commandRegistry
 			Tools:                     toolRegistry.Names(),
 			EnabledTools:              enabledTools,
 			DefaultTools:              renderSettings.defaultTools,
+			ToolPrompts:               renderSettings.toolPrompts,
 			MCPServers:                renderSettings.mcpServers,
 			GitHosts:                  renderSettings.gitHosts,
 			PromptAppends:             renderSettings.promptAppends,
@@ -297,6 +298,7 @@ type homeRenderSettings struct {
 	showCompletionTime      bool
 	toolResultElision       llm.ToolResultElisionConfig
 	defaultTools            []string
+	toolPrompts             map[string]string
 	mcpServers              []kritui_db.MCPServer
 	gitHosts                []kritui_db.GitHost
 	ntfySettings            kritui_db.NtfySettings
@@ -370,6 +372,10 @@ func loadHomeRenderSettings(ctx context.Context, database *sql.DB, promptAppends
 	if settings.mcpServers, err = kritui_db.GetMCPServers(ctx, database); err != nil {
 		log.Printf("get MCP servers: %v", err)
 		return homeRenderSettings{}, fmt.Errorf("load MCP servers: %w", err)
+	}
+	if settings.toolPrompts, err = kritui_db.GetToolPrompts(ctx, database); err != nil {
+		log.Printf("get tool prompts: %v", err)
+		return homeRenderSettings{}, fmt.Errorf("load tool prompts: %w", err)
 	}
 	if settings.gitHosts, err = kritui_db.GetGitHosts(ctx, database); err != nil {
 		log.Printf("get git hosts: %v", err)
@@ -758,6 +764,13 @@ func settingsHandler(database *sql.DB, registry *tools.Registry) http.HandlerFun
 			return
 		}
 		page.MCPServers = mcpServers
+		toolPrompts, err := kritui_db.GetToolPrompts(r.Context(), database)
+		if err != nil {
+			log.Printf("get tool prompts: %v", err)
+			render(http.StatusInternalServerError, "Failed to load settings.")
+			return
+		}
+		page.ToolPrompts = toolPrompts
 		gitHosts, err := kritui_db.GetGitHosts(r.Context(), database)
 		if err != nil {
 			log.Printf("get git hosts: %v", err)
@@ -1045,6 +1058,39 @@ func settingsHandler(database *sql.DB, registry *tools.Registry) http.HandlerFun
 				}
 			}
 
+			submittedToolPrompts := make(map[string]string)
+			toolPromptsSubmitted := false
+			for _, tool := range page.ToolNames {
+				values, ok := r.Form["tool_prompt_"+tool]
+				if !ok {
+					continue
+				}
+				toolPromptsSubmitted = true
+				submittedToolPrompts[tool] = strings.TrimSpace(values[0])
+			}
+			if mcpSubmitted {
+				for _, server := range submittedMCPServers {
+					values, ok := r.Form["mcp_prompt_"+server.ID]
+					if !ok {
+						continue
+					}
+					toolPromptsSubmitted = true
+					submittedToolPrompts[kritui_db.MCPServerCapability(server.ID)] = strings.TrimSpace(values[0])
+				}
+			}
+			if toolPromptsSubmitted {
+				if page.ToolPrompts == nil {
+					page.ToolPrompts = make(map[string]string)
+				}
+				for tool, text := range submittedToolPrompts {
+					if text == "" {
+						delete(page.ToolPrompts, tool)
+					} else {
+						page.ToolPrompts[tool] = text
+					}
+				}
+			}
+
 			gitSubmitted := r.FormValue("git_form") == "1"
 			submittedGitHosts := page.GitHosts
 			var submittedGitUpdates []kritui_db.GitHostUpdate
@@ -1125,7 +1171,7 @@ func settingsHandler(database *sql.DB, registry *tools.Registry) http.HandlerFun
 					renderSettingsPage(w, r, http.StatusInternalServerError, value, database)
 					return
 				}
-				renderMCPServerEditor(w, r, http.StatusOK, kritui_db.MCPServer{ID: id, Name: "new server"})
+				renderMCPServerEditor(w, r, http.StatusOK, kritui_db.MCPServer{ID: id, Name: "new server"}, "")
 				return
 			}
 			if removeID := strings.TrimSpace(r.FormValue("remove_mcp_server")); removeID != "" {
@@ -1140,6 +1186,8 @@ func settingsHandler(database *sql.DB, registry *tools.Registry) http.HandlerFun
 					}
 				}
 				removedCapability := kritui_db.MCPServerCapability(removeID)
+				delete(page.ToolPrompts, removedCapability)
+				delete(submittedToolPrompts, removedCapability)
 				actionTools = slices.DeleteFunc(actionTools, func(name string) bool { return name == removedCapability })
 				value := actionPage()
 				value.DefaultTools = actionTools
@@ -1222,6 +1270,12 @@ func settingsHandler(database *sql.DB, registry *tools.Registry) http.HandlerFun
 			if r.FormValue("append_form") == "1" {
 				if err := kritui_db.ValidatePromptAppends(submittedAppends); err != nil {
 					render(http.StatusBadRequest, fmt.Sprintf("Prompt append settings are invalid: %v.", err))
+					return
+				}
+			}
+			if toolPromptsSubmitted {
+				if err := kritui_db.ValidateToolPrompts(submittedToolPrompts); err != nil {
+					render(http.StatusBadRequest, fmt.Sprintf("Tool prompt settings are invalid: %v.", err))
 					return
 				}
 			}
@@ -1353,6 +1407,9 @@ func settingsHandler(database *sql.DB, registry *tools.Registry) http.HandlerFun
 			}
 			if r.FormValue("append_form") == "1" {
 				update.PromptAppends = submittedAppends
+			}
+			if toolPromptsSubmitted {
+				update.ToolPrompts = submittedToolPrompts
 			}
 			if mcpSubmitted {
 				update.MCPServers = submittedMCPUpdates
@@ -2085,9 +2142,9 @@ func toolResultElisionFromForm(r *http.Request) llm.ToolResultElisionConfig {
 	return config
 }
 
-func renderMCPServerEditor(w http.ResponseWriter, r *http.Request, status int, server kritui_db.MCPServer) {
+func renderMCPServerEditor(w http.ResponseWriter, r *http.Request, status int, server kritui_db.MCPServer, prompt string) {
 	var page bytes.Buffer
-	if err := templates.MCPServerEditor(server, false, false).Render(r.Context(), &page); err != nil {
+	if err := templates.MCPServerEditor(server, false, false, prompt).Render(r.Context(), &page); err != nil {
 		log.Printf("render MCP server editor: %v", err)
 		return
 	}

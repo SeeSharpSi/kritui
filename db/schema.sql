@@ -98,6 +98,13 @@ CREATE TABLE IF NOT EXISTS prompt_appends (
     UNIQUE (user_id, position)
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS tool_prompts (
+    user_id INTEGER NOT NULL DEFAULT 1 REFERENCES users(id) ON DELETE CASCADE,
+    tool TEXT NOT NULL CHECK (tool <> ''),
+    text TEXT NOT NULL CHECK (text <> ''),
+    PRIMARY KEY (user_id, tool)
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS mcp_servers (
     user_id INTEGER NOT NULL DEFAULT 1 REFERENCES users(id) ON DELETE CASCADE,
     id TEXT NOT NULL CHECK (id <> ''),
@@ -391,4 +398,4 @@ CREATE TABLE IF NOT EXISTS models_dev_cache (
     payload BLOB NOT NULL
 ) STRICT;
 
-PRAGMA user_version = 43;
+PRAGMA user_version = 44;

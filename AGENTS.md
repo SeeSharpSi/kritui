@@ -31,3 +31,4 @@
 - Tool-result elision changes only outbound model context; stored tool results remain unchanged. Summaries are separate tool-free requests, cached only within one conversation, and must not be persisted as original results.
 - Public shares use separate client-side encryption: the browser generates the key, the URL fragment carries it, and the server stores only ciphertext. Never move the share key into HTTP requests or the database.
 - Tool implementations validate invocation arguments against their own schema before side effects. Remote Git/MCP credentials must not appear in tool definitions, arguments, or results.
+- Tool prompts are account-scoped text attached to built-in tool names or MCP capabilities. Enabled tools add their prompt text to each admitted or edited user message, and the message snapshot preserves historical text. Removing an MCP server removes its tool prompt.

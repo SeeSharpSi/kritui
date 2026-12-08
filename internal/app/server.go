@@ -599,6 +599,7 @@ var databaseMigrations = []func(context.Context, *sql.Tx) error{
 	migrateCompactionModel,
 	migrateCompletionDuration,
 	migrateCompletionStopped,
+	migrateToolPrompts,
 }
 
 // migrateProviders adds custom LLM providers, provider references on settings,
@@ -808,6 +809,20 @@ func migrateCompletionDuration(ctx context.Context, tx *sql.Tx) error {
 func migrateCompletionStopped(ctx context.Context, tx *sql.Tx) error {
 	return addColumnIfMissing(ctx, tx, "completion_state", "stopped",
 		`INTEGER NOT NULL DEFAULT 0 CHECK (stopped IN (0, 1))`)
+}
+
+// migrateToolPrompts adds prompts attached to built-in tools and MCP servers.
+func migrateToolPrompts(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS tool_prompts (
+		user_id INTEGER NOT NULL DEFAULT 1 REFERENCES users(id) ON DELETE CASCADE,
+		tool TEXT NOT NULL CHECK (tool <> ''),
+		text TEXT NOT NULL CHECK (text <> ''),
+		PRIMARY KEY (user_id, tool)
+	) STRICT`)
+	if err != nil {
+		return fmt.Errorf("create tool prompts table: %w", err)
+	}
+	return nil
 }
 
 func migrateReasoningEffort(ctx context.Context, tx *sql.Tx) error {

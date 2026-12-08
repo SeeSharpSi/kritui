@@ -865,6 +865,19 @@ main {
                     gap: .5rem;
                 }
 
+                .settings-tool-prompt {
+                    display: grid;
+                    gap: .35rem;
+                    min-width: 0;
+                }
+
+                .settings-tool-prompt textarea {
+                    min-height: 3.25rem;
+                    padding: .45rem .55rem;
+                    font-size: 12px;
+                    line-height: 17px;
+                }
+
                 .settings-tool-option,
                 .settings-append-default {
                     display: flex;

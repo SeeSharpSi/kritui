@@ -366,6 +366,17 @@ var storageMigrations = []storageMigration{
 			LIMIT ?`,
 		updateSQL: `UPDATE prompt_appends SET text = ? WHERE rowid = ?`,
 	},
+	{
+		name:  "tool_prompts.text",
+		scope: "tool_prompts.text",
+		kind:  storageFieldText,
+		selectSQL: `SELECT rowid, user_id, tool, text
+			FROM tool_prompts
+			WHERE rowid >= ?
+			ORDER BY rowid
+			LIMIT ?`,
+		updateSQL: `UPDATE tool_prompts SET text = ? WHERE rowid = ?`,
+	},
 }
 
 // storageEncryptionKeyFromEnvironment reads and strictly validates the
