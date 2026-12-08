@@ -111,7 +111,7 @@ func TestForeignChatRequestsReturnNotFoundWithoutChatData(t *testing.T) {
 
 	check("home", homeHandler(database, toolRegistry, commandRegistry, toolCalls),
 		httptest.NewRequest(http.MethodGet, "/?chat="+chat, nil))
-	check("history", historyHandler(database),
+	check("history", historyHandler(database, newToolCallStore()),
 		httptest.NewRequest(http.MethodGet, "/history?chat="+chat, nil))
 	check("settings", settingsHandler(database, toolRegistry),
 		httptest.NewRequest(http.MethodGet, "/settings?chat="+chat, nil))
@@ -133,8 +133,8 @@ func TestForeignChatRequestsReturnNotFoundWithoutChatData(t *testing.T) {
 	check("completion", messageCompletionHandler(database, toolRegistry, toolCalls, nil), request)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("PUT /chats/{chat}", renameChatHandler(database))
-	mux.HandleFunc("PUT /chats/{chat}/pin", pinChatHandler(database))
+	mux.HandleFunc("PUT /chats/{chat}", renameChatHandler(database, newToolCallStore()))
+	mux.HandleFunc("PUT /chats/{chat}/pin", pinChatHandler(database, newToolCallStore()))
 	mux.HandleFunc("DELETE /chats/{chat}", deleteChatHandler(database))
 	mux.HandleFunc("PUT /chats/{chat}/messages/{message}", messageEditHandler(database, toolRegistry, toolCalls))
 

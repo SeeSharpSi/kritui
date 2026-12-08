@@ -28,6 +28,7 @@ import (
 const (
 	defaultHistoryPageSize = 10
 	maxHistoryPageSize     = 50
+	maxHistoryActivityIDs  = 100
 )
 
 func homeHandler(database *sql.DB, toolRegistry *tools.Registry, commandRegistry *commands.Registry, toolCalls *toolCallStore) http.HandlerFunc {
@@ -550,7 +551,7 @@ func chatStateHandler(database *sql.DB, toolCalls *toolCallStore) http.HandlerFu
 	}
 }
 
-func historyHandler(database *sql.DB) http.HandlerFunc {
+func historyHandler(database *sql.DB, toolCalls *toolCallStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		chat := r.URL.Query().Get("chat")
 		chatID, ok := positiveID(chat)
@@ -581,11 +582,54 @@ func historyHandler(database *sql.DB) http.HandlerFunc {
 			renderHistoryLoadError(w, r, http.StatusNotFound, "Chat not found.")
 			return
 		}
-		if err := renderHistoryEntries(r.Context(), w, database, chat, beforeUpdatedAt, beforeID, beforePinned, limit); err != nil {
+		if err := renderHistoryEntries(r.Context(), w, database, toolCalls, chat, beforeUpdatedAt, beforeID, beforePinned, limit); err != nil {
 			log.Printf("render chat history: %v", err)
 			renderHistoryLoadError(w, r, http.StatusInternalServerError, "Failed to load chat history.")
 		}
 	}
+}
+
+func historyActivityHandler(toolCalls *toolCallStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ids, err := historyActivityIDs(r.URL.Query().Get("ids"))
+		if err != nil {
+			http.Error(w, "Invalid chat IDs.", http.StatusBadRequest)
+			return
+		}
+		active := toolCalls.activeChatIDs(kritui_db.UserID(r.Context()), ids)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		for _, chatID := range ids {
+			if err := templates.HistoryActivity(chatID, active[chatID], true).Render(r.Context(), w); err != nil {
+				log.Printf("render history activity for chat %d: %v", chatID, err)
+				return
+			}
+		}
+	}
+}
+
+func historyActivityIDs(raw string) ([]int64, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	if len(parts) > maxHistoryActivityIDs {
+		return nil, fmt.Errorf("too many chat IDs")
+	}
+	ids := make([]int64, 0, len(parts))
+	seen := make(map[int64]struct{}, len(parts))
+	for _, part := range parts {
+		chatID, ok := positiveID(strings.TrimSpace(part))
+		if !ok {
+			return nil, fmt.Errorf("invalid chat ID")
+		}
+		if _, duplicate := seen[chatID]; duplicate {
+			continue
+		}
+		seen[chatID] = struct{}{}
+		ids = append(ids, chatID)
+	}
+	return ids, nil
 }
 
 func settingsHandler(database *sql.DB, registry *tools.Registry) http.HandlerFunc {
@@ -1473,7 +1517,7 @@ func deleteChatHandler(database *sql.DB) http.HandlerFunc {
 	}
 }
 
-func renameChatHandler(database *sql.DB) http.HandlerFunc {
+func renameChatHandler(database *sql.DB, toolCalls *toolCallStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		chatID, ok := positiveID(r.PathValue("chat"))
 		if !ok {
@@ -1524,14 +1568,14 @@ func renameChatHandler(database *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		if err := renderHistoryEntries(r.Context(), w, database, current, "", 0, false, defaultHistoryPageSize); err != nil {
+		if err := renderHistoryEntries(r.Context(), w, database, toolCalls, current, "", 0, false, defaultHistoryPageSize); err != nil {
 			log.Printf("render chat history after rename: %v", err)
 			renderHistoryMutationError(w, r, http.StatusInternalServerError, "Chat was renamed, but history could not be refreshed.")
 		}
 	}
 }
 
-func pinChatHandler(database *sql.DB) http.HandlerFunc {
+func pinChatHandler(database *sql.DB, toolCalls *toolCallStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		chatID, ok := positiveID(r.PathValue("chat"))
 		if !ok {
@@ -1587,7 +1631,7 @@ func pinChatHandler(database *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		if err := renderHistoryEntries(r.Context(), w, database, current, "", 0, false, defaultHistoryPageSize); err != nil {
+		if err := renderHistoryEntries(r.Context(), w, database, toolCalls, current, "", 0, false, defaultHistoryPageSize); err != nil {
 			log.Printf("render chat history after pin change: %v", err)
 			renderHistoryMutationError(w, r, http.StatusInternalServerError, "Chat pin was updated, but history could not be refreshed.")
 		}
@@ -1611,8 +1655,8 @@ func renderHistoryDeletion(ctx context.Context, w http.ResponseWriter, count int
 	return nil
 }
 
-func renderHistoryEntries(ctx context.Context, w http.ResponseWriter, database *sql.DB, current, beforeUpdatedAt string, beforeID int64, beforePinned bool, limit int) error {
-	fragment, err := historyEntriesFragment(ctx, database, current, beforeUpdatedAt, beforeID, beforePinned, limit)
+func renderHistoryEntries(ctx context.Context, w http.ResponseWriter, database *sql.DB, toolCalls *toolCallStore, current, beforeUpdatedAt string, beforeID int64, beforePinned bool, limit int) error {
+	fragment, err := historyEntriesFragment(ctx, database, toolCalls, current, beforeUpdatedAt, beforeID, beforePinned, limit)
 	if err != nil {
 		return err
 	}
@@ -1623,7 +1667,7 @@ func renderHistoryEntries(ctx context.Context, w http.ResponseWriter, database *
 	return nil
 }
 
-func historyEntriesFragment(ctx context.Context, database *sql.DB, current, beforeUpdatedAt string, beforeID int64, beforePinned bool, limit int) (string, error) {
+func historyEntriesFragment(ctx context.Context, database *sql.DB, toolCalls *toolCallStore, current, beforeUpdatedAt string, beforeID int64, beforePinned bool, limit int) (string, error) {
 	chats, err := kritui_db.GetChatsPage(ctx, database, beforeUpdatedAt, beforeID, beforePinned, limit+1)
 	if err != nil {
 		return "", fmt.Errorf("get chats: %w", err)
@@ -1632,9 +1676,10 @@ func historyEntriesFragment(ctx context.Context, database *sql.DB, current, befo
 	if hasMore {
 		chats = chats[:limit]
 	}
+	active := historyActiveChatIDs(ctx, toolCalls, chats)
 
 	var fragment bytes.Buffer
-	if err := templates.HistoryEntries(current, chats, beforeUpdatedAt == "", hasMore).Render(ctx, &fragment); err != nil {
+	if err := templates.HistoryEntries(current, chats, active, beforeUpdatedAt == "", hasMore).Render(ctx, &fragment); err != nil {
 		return "", fmt.Errorf("render history entries: %w", err)
 	}
 	if err := templates.HistoryError("", true).Render(ctx, &fragment); err != nil {
@@ -1650,9 +1695,17 @@ func historyEntriesFragment(ctx context.Context, database *sql.DB, current, befo
 	return fragment.String(), nil
 }
 
+func historyActiveChatIDs(ctx context.Context, toolCalls *toolCallStore, chats []kritui_db.Chat) map[int64]bool {
+	ids := make([]int64, len(chats))
+	for index, chat := range chats {
+		ids[index] = chat.ID
+	}
+	return toolCalls.activeChatIDs(kritui_db.UserID(ctx), ids)
+}
+
 // renderHistoryRefresh renders an account-scoped history list for a completion
 // SSE update, targeting the same #history-entries node used by panel reloads.
-func renderHistoryRefresh(ctx context.Context, database *sql.DB, current string) (string, error) {
+func renderHistoryRefresh(ctx context.Context, database *sql.DB, toolCalls *toolCallStore, current string) (string, error) {
 	const limit = defaultHistoryPageSize
 	chats, err := kritui_db.GetChatsPage(ctx, database, "", 0, false, limit+1)
 	if err != nil {
@@ -1662,12 +1715,13 @@ func renderHistoryRefresh(ctx context.Context, database *sql.DB, current string)
 	if hasMore {
 		chats = chats[:limit]
 	}
+	active := historyActiveChatIDs(ctx, toolCalls, chats)
 	count, err := chatHistoryCount(ctx, database)
 	if err != nil {
 		return "", err
 	}
 	var fragment bytes.Buffer
-	if err := templates.HistoryRefresh(current, chats, true, hasMore, count).Render(ctx, &fragment); err != nil {
+	if err := templates.HistoryRefresh(current, chats, active, true, hasMore, count).Render(ctx, &fragment); err != nil {
 		return "", fmt.Errorf("render history refresh: %w", err)
 	}
 	return fragment.String(), nil

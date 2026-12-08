@@ -131,6 +131,14 @@ templ HistoryPage(chatID string) {
 				@HistoryLoader(chatID, "", 0, false)
 			</ul>
 		</nav>
+		<div
+			class="history-activity-poll"
+			hx-get="/history/activity"
+			hx-trigger="history-activity"
+			hx-vals={ `js:{ids: Array.from(document.querySelectorAll('#history-entries [data-chat-id]')).map(function(row) { return row.dataset.chatId }).join(',')}` }
+			hx-swap="none"
+			aria-hidden="true"
+		></div>
 		@HistoryError("", false)
 		<a class="history-action history-new" href="/" aria-label="Start a new chat" title="Start a new chat">+</a>
 	</section>
@@ -154,9 +162,9 @@ templ HistoryError(message string, outOfBand bool) {
 	>{ message }</p>
 }
 
-templ HistoryRefresh(chatID string, chats []kritui_db.Chat, firstPage bool, hasMore bool, count int) {
+templ HistoryRefresh(chatID string, chats []kritui_db.Chat, active map[int64]bool, firstPage bool, hasMore bool, count int) {
 	<hx-partial hx-target="#history-entries" hx-swap="innerHTML">
-		@HistoryEntries(chatID, chats, firstPage, hasMore)
+		@HistoryEntries(chatID, chats, active, firstPage, hasMore)
 		@HistoryError("", true)
 		@HistoryCount(count)
 	</hx-partial>
@@ -176,13 +184,13 @@ templ HistoryDeletion(count int) {
 	@HistoryCount(count)
 }
 
-templ HistoryEntries(chatID string, chats []kritui_db.Chat, firstPage bool, hasMore bool) {
+templ HistoryEntries(chatID string, chats []kritui_db.Chat, active map[int64]bool, firstPage bool, hasMore bool) {
 	if firstPage && len(chats) == 0 {
 		<li class="history-empty">No saved chats yet.</li>
 	}
 	for _, chat := range chats {
 		<li>
-			@HistoryEntry(chatID, chat)
+			@HistoryEntry(chatID, chat, active[chat.ID])
 		</li>
 	}
 	if hasMore && len(chats) > 0 {
@@ -208,10 +216,12 @@ templ HistoryLoader(chatID string, beforeUpdatedAt string, beforeID int64, befor
 	</li>
 }
 
-templ HistoryEntry(chatID string, chat kritui_db.Chat) {
+templ HistoryEntry(chatID string, chat kritui_db.Chat, active bool) {
 	<div
 		class={ "history-entry", templ.KV("current", strconv.FormatInt(chat.ID, 10) == chatID), templ.KV("pinned", chat.Pinned) }
+		data-chat-id={ strconv.FormatInt(chat.ID, 10) }
 	>
+		@HistoryActivity(chat.ID, active)
 		<span class="history-meta">
 			<span class="history-title-slot">
 				<a
@@ -324,6 +334,27 @@ templ Icon(paths ...string) {
 			<path d={ path }></path>
 		}
 	</svg>
+}
+
+// HistoryActivity is the per-chat completion indicator. The out-of-band form
+// replaces the existing span when the activity poll finds a new state.
+templ HistoryActivity(chatID int64, active bool, outOfBand ...bool) {
+	<span
+		id={ "history-activity-" + strconv.FormatInt(chatID, 10) }
+		class="history-activity"
+		data-active={ strconv.FormatBool(active) }
+		if len(outOfBand) > 0 && outOfBand[0] {
+			hx-swap-oob="outerHTML"
+		}
+		if active {
+			role="status"
+			aria-label="Processing prompt"
+		}
+	>
+		if active {
+			<span class="braille-spinner" aria-hidden="true"></span>
+		}
+	</span>
 }
 
 templ HistoryButton() {

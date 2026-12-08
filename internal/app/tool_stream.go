@@ -330,6 +330,31 @@ func (s *toolCallStore) activeForUser(owner, chatID int64) (activeCompletion, bo
 	}, true
 }
 
+// activeChatIDs reports which of the supplied chats have an unfinished
+// completion for the owner. History uses one lock instead of one lookup per row.
+func (s *toolCallStore) activeChatIDs(owner int64, chatIDs []int64) map[int64]bool {
+	active := make(map[int64]bool, len(chatIDs))
+	if owner <= 0 || len(chatIDs) == 0 {
+		return active
+	}
+	wanted := make(map[int64]struct{}, len(chatIDs))
+	for _, chatID := range chatIDs {
+		wanted[chatID] = struct{}{}
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, entry := range s.entries {
+		if entry.owner != owner || entry.tracker.isFinished() {
+			continue
+		}
+		if _, ok := wanted[entry.chatID]; ok {
+			active[entry.chatID] = true
+		}
+	}
+	return active
+}
+
 // get is the trusted-owner wrapper retained for direct tests and maintenance
 // helpers. Production handlers use getForUser.
 func (s *toolCallStore) get(id string) (*toolCallTracker, bool) {

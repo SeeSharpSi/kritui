@@ -372,7 +372,7 @@ func TestAllocatedChatsStayHiddenAndAbandonedRowsAreRemoved(t *testing.T) {
 	}
 
 	history := httptest.NewRecorder()
-	historyHandler(database)(history, httptest.NewRequest(http.MethodGet, "/history?chat=1", nil))
+	historyHandler(database, newToolCallStore())(history, httptest.NewRequest(http.MethodGet, "/history?chat=1", nil))
 	requireContains(t, history.Body.String(), "No saved chats yet.")
 
 	second := httptest.NewRecorder()
@@ -1420,7 +1420,7 @@ func TestChatTitleHandlerUpdatesTitleAndRendersHistoryRefresh(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/chats/1/title", nil)
 	request.SetPathValue("chat", "1")
 	response := httptest.NewRecorder()
-	chatTitleHandler(database).ServeHTTP(response, request)
+	chatTitleHandler(database, newToolCallStore()).ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body = %q", response.Code, http.StatusOK, response.Body.String())
 	}
@@ -1485,7 +1485,7 @@ func TestChatTitleHandlerKeepsFallbackOnProviderFailure(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/chats/1/title", nil)
 	request.SetPathValue("chat", "1")
 	response := httptest.NewRecorder()
-	chatTitleHandler(database).ServeHTTP(response, request)
+	chatTitleHandler(database, newToolCallStore()).ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body = %q", response.Code, http.StatusOK, response.Body.String())
 	}
@@ -1521,7 +1521,7 @@ func TestChatTitleHandlerRejectsForeignAndMalformedChat(t *testing.T) {
 	request.SetPathValue("chat", "1")
 	request = request.WithContext(kritui_db.WithUser(context.Background(), user.ID))
 	response := httptest.NewRecorder()
-	chatTitleHandler(database).ServeHTTP(response, request)
+	chatTitleHandler(database, newToolCallStore()).ServeHTTP(response, request)
 	if response.Code != http.StatusNotFound {
 		t.Errorf("foreign title status = %d, want %d; body = %q", response.Code, http.StatusNotFound, response.Body.String())
 	}
@@ -1530,7 +1530,7 @@ func TestChatTitleHandlerRejectsForeignAndMalformedChat(t *testing.T) {
 	request = httptest.NewRequest(http.MethodPost, "/chats/not-a-number/title", nil)
 	request.SetPathValue("chat", "not-a-number")
 	response = httptest.NewRecorder()
-	chatTitleHandler(database).ServeHTTP(response, request)
+	chatTitleHandler(database, newToolCallStore()).ServeHTTP(response, request)
 	if response.Code != http.StatusBadRequest {
 		t.Errorf("malformed title status = %d, want %d; body = %q", response.Code, http.StatusBadRequest, response.Body.String())
 	}
@@ -1632,7 +1632,7 @@ func TestMessageCompletionFinishesWhileTitleRequestBlocked(t *testing.T) {
 		request := httptest.NewRequest(http.MethodPost, "/chats/"+strconv.FormatInt(chatID, 10)+"/title", nil)
 		request.SetPathValue("chat", strconv.FormatInt(chatID, 10))
 		response := httptest.NewRecorder()
-		chatTitleHandler(database).ServeHTTP(response, request)
+		chatTitleHandler(database, newToolCallStore()).ServeHTTP(response, request)
 		titleResponse <- response
 	}()
 	waitForTestSignal(t, titleStarted, "blocked title provider request")
@@ -2038,7 +2038,7 @@ func TestHandlersLimitURLFormBodies(t *testing.T) {
 					t.Fatalf("insert chat: %v", err)
 				}
 				mux := http.NewServeMux()
-				mux.HandleFunc("PUT /chats/{chat}", renameChatHandler(database))
+				mux.HandleFunc("PUT /chats/{chat}", renameChatHandler(database, newToolCallStore()))
 				return mux
 			},
 			wantHTML: `id="history-error"`,
@@ -2145,7 +2145,7 @@ func TestHistoryHandlerRendersDeleteButton(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/history?chat=8", nil)
 	response := httptest.NewRecorder()
 
-	historyHandler(database)(response, request)
+	historyHandler(database, newToolCallStore())(response, request)
 
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", response.Code, http.StatusOK)
@@ -2221,7 +2221,7 @@ func TestHistoryHandlerPaginatesFromNewestToOldest(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/history?chat=8&limit=2", nil)
 	response := httptest.NewRecorder()
 
-	historyHandler(database)(response, request)
+	historyHandler(database, newToolCallStore())(response, request)
 
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", response.Code, http.StatusOK)
@@ -2243,7 +2243,7 @@ func TestHistoryHandlerPaginatesFromNewestToOldest(t *testing.T) {
 
 	request = httptest.NewRequest(http.MethodGet, "/history?chat=8&limit=2&before=2026-01-02T00:00:00.000Z&before_id=2&before_pinned=0", nil)
 	response = httptest.NewRecorder()
-	historyHandler(database)(response, request)
+	historyHandler(database, newToolCallStore())(response, request)
 
 	if response.Code != http.StatusOK {
 		t.Fatalf("second page status = %d, want %d", response.Code, http.StatusOK)
@@ -2280,7 +2280,7 @@ func TestPinChatHandlerUpdatesOrderAndState(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("PUT /chats/{chat}/pin", pinChatHandler(database))
+	mux.HandleFunc("PUT /chats/{chat}/pin", pinChatHandler(database, newToolCallStore()))
 	request := httptest.NewRequest(http.MethodPut, "/chats/3/pin?current=8", strings.NewReader(url.Values{"pinned": {"1"}}.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	response := httptest.NewRecorder()
@@ -2540,7 +2540,7 @@ func TestHistoryHandlerRefreshesCurrentTitlesAndOrdering(t *testing.T) {
 	seedCurrentChat(t, database, 1)
 	loadHistory := func() string {
 		response := httptest.NewRecorder()
-		historyHandler(database)(response, httptest.NewRequest(http.MethodGet, "/history?chat=1", nil))
+		historyHandler(database, newToolCallStore())(response, httptest.NewRequest(http.MethodGet, "/history?chat=1", nil))
 		if response.Code != http.StatusOK {
 			t.Fatalf("history status = %d, want %d; body = %q", response.Code, http.StatusOK, response.Body.String())
 		}
@@ -4139,7 +4139,7 @@ func TestHistoryHandlerRejectsInvalidPagination(t *testing.T) {
 	} {
 		request := httptest.NewRequest(http.MethodGet, target, nil)
 		response := httptest.NewRecorder()
-		historyHandler(database)(response, request)
+		historyHandler(database, newToolCallStore())(response, request)
 		if response.Code != http.StatusBadRequest {
 			t.Errorf("%s status = %d, want %d", target, response.Code, http.StatusBadRequest)
 		}
@@ -4157,7 +4157,7 @@ func TestRenameChatHandlerUpdatesTitle(t *testing.T) {
 		t.Fatalf("insert chats: %v", err)
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("PUT /chats/{chat}", renameChatHandler(database))
+	mux.HandleFunc("PUT /chats/{chat}", renameChatHandler(database, newToolCallStore()))
 	request := httptest.NewRequest(http.MethodPut, "/chats/8?current=9", strings.NewReader(url.Values{"title": {"New title\nignored"}}.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	response := httptest.NewRecorder()
@@ -4506,7 +4506,7 @@ func TestHTMXErrorsReturnTargetAppropriateHTML(t *testing.T) {
 		database := openTestDatabase(t)
 		database.Close()
 		response := httptest.NewRecorder()
-		historyHandler(database)(response, httptest.NewRequest(http.MethodGet, "/history?chat=1", nil))
+		historyHandler(database, newToolCallStore())(response, httptest.NewRequest(http.MethodGet, "/history?chat=1", nil))
 
 		requireHTMLErrorResponse(t, response, http.StatusInternalServerError, `<li class="history-error"`, "Failed to load chat history.")
 	})
@@ -4514,7 +4514,7 @@ func TestHTMXErrorsReturnTargetAppropriateHTML(t *testing.T) {
 	t.Run("rename validation", func(t *testing.T) {
 		database := openTestDatabase(t)
 		mux := http.NewServeMux()
-		mux.HandleFunc("PUT /chats/{chat}", renameChatHandler(database))
+		mux.HandleFunc("PUT /chats/{chat}", renameChatHandler(database, newToolCallStore()))
 		request := httptest.NewRequest(http.MethodPut, "/chats/1?current=1", strings.NewReader("title="))
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		response := httptest.NewRecorder()
@@ -4527,7 +4527,7 @@ func TestHTMXErrorsReturnTargetAppropriateHTML(t *testing.T) {
 		database := openTestDatabase(t)
 		database.Close()
 		mux := http.NewServeMux()
-		mux.HandleFunc("PUT /chats/{chat}", renameChatHandler(database))
+		mux.HandleFunc("PUT /chats/{chat}", renameChatHandler(database, newToolCallStore()))
 		request := httptest.NewRequest(http.MethodPut, "/chats/1?current=1", strings.NewReader("title=New"))
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		response := httptest.NewRecorder()

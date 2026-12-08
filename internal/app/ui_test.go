@@ -260,7 +260,7 @@ func TestHistoryCountExcludesEmptyAllocations(t *testing.T) {
 		t.Fatal(err)
 	}
 	response := httptest.NewRecorder()
-	historyHandler(database)(response, httptest.NewRequest(http.MethodGet, "/history?chat="+strconv.FormatInt(empty, 10), nil))
+	historyHandler(database, newToolCallStore())(response, httptest.NewRequest(http.MethodGet, "/history?chat="+strconv.FormatInt(empty, 10), nil))
 	if response.Code != http.StatusOK {
 		t.Fatalf("history status = %d", response.Code)
 	}
@@ -270,7 +270,7 @@ func TestHistoryCountExcludesEmptyAllocations(t *testing.T) {
 		t.Fatal(err)
 	}
 	response = httptest.NewRecorder()
-	historyHandler(database)(response, httptest.NewRequest(http.MethodGet, "/history?chat="+strconv.FormatInt(empty, 10), nil))
+	historyHandler(database, newToolCallStore())(response, httptest.NewRequest(http.MethodGet, "/history?chat="+strconv.FormatInt(empty, 10), nil))
 	requireContains(t, response.Body.String(), "No saved chats yet.", `data-rolling-number="0"`, `data-rolling-key="history-chat-count">0</span> chats`)
 }
 

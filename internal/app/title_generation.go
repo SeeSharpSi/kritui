@@ -31,7 +31,7 @@ You will be given the user's message, and must generate a title with these rules
 // chatTitleHandler generates a title in its own HTTP request, independently of
 // chat completion. Accepted work uses a detached context so navigating away
 // from the page does not cancel a provider request that may still be useful.
-func chatTitleHandler(database *sql.DB) http.HandlerFunc {
+func chatTitleHandler(database *sql.DB, toolCalls *toolCallStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		chatID, ok := positiveID(r.PathValue("chat"))
 		if !ok {
@@ -69,7 +69,7 @@ func chatTitleHandler(database *sql.DB) http.HandlerFunc {
 		if err != nil || !updated {
 			return
 		}
-		refresh, err := renderHistoryRefresh(ctx, database, strconv.FormatInt(chatID, 10))
+		refresh, err := renderHistoryRefresh(ctx, database, toolCalls, strconv.FormatInt(chatID, 10))
 		if err != nil {
 			log.Printf("chat %d: render title history refresh: %v", chatID, err)
 			return

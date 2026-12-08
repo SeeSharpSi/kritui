@@ -1255,6 +1255,23 @@ document.addEventListener('keydown', () => {
     panelActivationUsedPointer = false;
 }, true);
 
+let historyActivityPollTimer = 0;
+
+function scheduleHistoryActivityPoll() {
+    clearTimeout(historyActivityPollTimer);
+    historyActivityPollTimer = 0;
+    const page = document.getElementById('history-page');
+    if (!page || !page.isConnected || page.hidden || document.hidden) return;
+    historyActivityPollTimer = setTimeout(() => {
+        historyActivityPollTimer = 0;
+        if (!page.isConnected || page.hidden || document.hidden) return;
+        page.querySelector('.history-activity-poll')?.dispatchEvent(new Event('history-activity'));
+        scheduleHistoryActivityPoll();
+    }, 10000);
+}
+
+document.addEventListener('visibilitychange', scheduleHistoryActivityPoll);
+
 function togglePanel(panelID, panelButton, restoreFocus = true) {
     const selectedPanel = document.getElementById(panelID);
     if (!selectedPanel) {
@@ -1289,6 +1306,7 @@ function togglePanel(panelID, panelButton, restoreFocus = true) {
     }
     syncPanelSendButton();
     scheduleRollingNumbers();
+    scheduleHistoryActivityPoll();
 }
 
 const rollingNumberStates = new Map();

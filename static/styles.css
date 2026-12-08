@@ -1247,6 +1247,28 @@ main {
                     background: var(--color-surface-muted);
                 }
 
+                .history-activity {
+                    position: absolute;
+                    top: 50%;
+                    left: .2rem;
+                    display: none;
+                    width: .8rem;
+                    height: 1.25rem;
+                    place-items: center;
+                    color: var(--color-text-muted);
+                    transform: translateY(-50%);
+                    pointer-events: none;
+                }
+
+                .history-activity[data-active="true"] {
+                    display: grid;
+                }
+
+                .history-activity .braille-spinner {
+                    font-size: 13px;
+                    line-height: 1;
+                }
+
                 .history-meta {
                     min-width: 0;
                     flex: 1;
@@ -2721,7 +2743,6 @@ main {
             .model-picker .model-options {
                 display: flex;
                 flex-direction: column;
-                max-height: min(16rem, 40dvh, var(--chat-picker-max-height, 40dvh));
                 overflow: hidden;
 
                 &[hidden] {
@@ -2747,9 +2768,9 @@ main {
                     flex: 0 0 auto;
                     width: 100%;
                     box-sizing: border-box;
-                    min-height: 2.75rem;
+                    min-height: 2rem;
                     margin-top: .35rem;
-                    padding: .65rem .75rem;
+                    padding: .3rem .65rem;
                     border: 1px solid var(--color-border-strong);
                     border-radius: 0;
                     background: var(--color-background);

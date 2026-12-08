@@ -89,7 +89,7 @@ func TestEncryptedChatRenameRoundTrip(t *testing.T) {
 	chat := strconv.FormatInt(chatID, 10)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("PUT /chats/{chat}", renameChatHandler(database))
+	mux.HandleFunc("PUT /chats/{chat}", renameChatHandler(database, newToolCallStore()))
 	request := httptest.NewRequest(http.MethodPut, "/chats/"+chat+"?current="+chat, strings.NewReader(url.Values{"title": {"Secret rename"}}.Encode())).WithContext(ctx)
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	response := httptest.NewRecorder()
