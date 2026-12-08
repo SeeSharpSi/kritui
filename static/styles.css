@@ -2721,6 +2721,7 @@ main {
             .model-picker .model-options {
                 display: flex;
                 flex-direction: column;
+                max-height: min(16rem, 40dvh, var(--chat-picker-max-height, 40dvh));
                 overflow: hidden;
 
                 &[hidden] {
