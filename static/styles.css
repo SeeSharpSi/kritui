@@ -2205,11 +2205,14 @@ main {
                         display: block;
                         max-width: 100%;
                         overflow-x: auto;
+                        overscroll-behavior-x: contain;
+                        -webkit-overflow-scrolling: touch;
                         border-collapse: collapse;
                     }
 
                     th,
                     td {
+                        min-width: 10rem;
                         padding: .4rem .6rem;
                         border: 1px solid var(--color-border);
                         text-align: left;

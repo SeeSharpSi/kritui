@@ -149,6 +149,18 @@ func TestStaticStylesDefineGlobalRequestOverlay(t *testing.T) {
 	requireNotContains(t, string(styles)[start:visible], "transition:")
 }
 
+func TestStaticStylesKeepWideTablesScrollable(t *testing.T) {
+	styles, err := fs.ReadFile(staticFiles, "static/styles.css")
+	if err != nil {
+		t.Fatalf("read embedded styles: %v", err)
+	}
+	requireContains(t, string(styles),
+		"overflow-x: auto;",
+		"overscroll-behavior-x: contain;",
+		"min-width: 10rem;",
+	)
+}
+
 func TestHealthHandlerChecksOnlyDatabase(t *testing.T) {
 	database := openTestDatabase(t)
 	providerCalls := 0
