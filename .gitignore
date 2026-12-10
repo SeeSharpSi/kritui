@@ -6,3 +6,5 @@ data.db*
 tmp/
 git-cache/
 opencode.json
+node_modules/
+.tear-failures/

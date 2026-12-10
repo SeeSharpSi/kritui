@@ -1,0 +1,11 @@
+{
+  "name": "kritui-dev",
+  "private": true,
+  "scripts": {
+    "pretest:tear": "go build -o node_modules/.cache/kritui-tear ./test/tear",
+    "test:tear": "tear test test/tear/inbox.tear.ts test/tear/tool-prompts.tear.ts --runs 50 --seed 7"
+  },
+  "devDependencies": {
+    "@anomaly/tear": "0.3.0"
+  }
+}
