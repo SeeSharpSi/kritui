@@ -347,19 +347,33 @@ func checkpointCompletion(ctx context.Context, db *sql.DB, chatID int64, expecte
 		nextPosition++
 	}
 
-	var queueDelivery *InboxItem
+	var (
+		queueDelivery     *InboxItem
+		appendDefinitions map[string]struct{}
+	)
 	delivered := make([]InboxItem, 0, len(deliveries))
+	if len(deliveries) > 0 {
+		// Preset definitions can change between enqueue and delivery. Filter
+		// snapshotted selections against the current definitions so promoting
+		// a stale prompt cannot restore a deleted preset. The delivered
+		// message keeps its own snapshotted append text.
+		appendDefinitions, err = currentPromptAppendDefinition(ctx, tx)
+		if err != nil {
+			return CheckpointResult{}, err
+		}
+	}
 	for _, item := range deliveries {
+		appendIDs := filterPromptAppendIDs(item.AppendIDs, appendDefinitions)
 		var err error
 		if item.Delivery == "queue" {
-			err = replaceChatOptions(ctx, tx, chatID, item.Tools, item.AppendIDs)
+			err = replaceChatOptions(ctx, tx, chatID, item.Tools, appendIDs)
 			if err == nil {
 				err = SetChatReasoningEffort(ctx, tx, chatID, item.ReasoningEffort)
 			}
 		} else {
 			// A steering turn may update append selections for the next user
 			// turn, but never the tools available to the active completion.
-			err = replaceChatPromptAppends(ctx, tx, chatID, item.AppendIDs)
+			err = replaceChatPromptAppends(ctx, tx, chatID, appendIDs)
 		}
 		if err != nil {
 			return CheckpointResult{}, err
@@ -1078,6 +1092,39 @@ func discardInboxPayload(ctx context.Context, db databaseExecutor, inboxID int64
 		}
 	}
 	return nil
+}
+
+// currentPromptAppendDefinition returns the prompt append IDs currently
+// available to the account. Defaults apply while no custom definitions are
+// configured, matching GetPromptAppends.
+func currentPromptAppendDefinition(ctx context.Context, db rowQueryer) (map[string]struct{}, error) {
+	values, err := GetPromptAppends(ctx, db)
+	if err != nil {
+		return nil, fmt.Errorf("load prompt append definitions for delivery: %w", err)
+	}
+	defined := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		defined[value.ID] = struct{}{}
+	}
+	return defined, nil
+}
+
+// filterPromptAppendIDs keeps only currently defined IDs in submitted order.
+// Repeated IDs are dropped so a malformed snapshot cannot duplicate a selection.
+func filterPromptAppendIDs(appendIDs []string, defined map[string]struct{}) []string {
+	filtered := make([]string, 0, len(appendIDs))
+	seen := make(map[string]struct{}, len(appendIDs))
+	for _, id := range appendIDs {
+		if _, ok := defined[id]; !ok {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		filtered = append(filtered, id)
+	}
+	return filtered
 }
 
 func replaceChatPromptAppends(ctx context.Context, db databaseExecutor, chatID int64, appendIDs []string) error {

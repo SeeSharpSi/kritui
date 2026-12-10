@@ -554,6 +554,110 @@ func TestCheckpointCompletionPromotesInputsOneQueueAtATime(t *testing.T) {
 	}
 }
 
+func TestCheckpointDeliveryDropsDeletedPromptAppends(t *testing.T) {
+	appends := []PromptAppend{
+		{ID: "brief", Name: "Brief", Text: "Keep it brief."},
+		{ID: "detail", Name: "Detail", Text: "Explain in detail."},
+		{ID: "calm", Name: "Calm", Text: "Stay calm."},
+	}
+	scenarios := []struct {
+		name         string
+		remaining    []PromptAppend
+		selected     []string
+		wantSelected []string
+	}{
+		{
+			name:         "partial removal",
+			remaining:    appends[1:],
+			selected:     []string{"calm", "brief", "detail"},
+			wantSelected: []string{"calm", "detail"},
+		},
+		{
+			name:         "all removed",
+			remaining:    []PromptAppend{},
+			selected:     []string{"brief"},
+			wantSelected: []string{},
+		},
+	}
+	for _, delivery := range []string{"queue", "steer"} {
+		for _, scenario := range scenarios {
+			t.Run(delivery+"/"+scenario.name, func(t *testing.T) {
+				database := openMessagesTestDatabase(t, "")
+				ctx := inboxTestContext()
+				insertMessagesTestUser(t, database)
+				if err := SaveSettings(ctx, database, SettingsUpdate{Model: "model", MaxToolRounds: 1, PromptAppends: appends}); err != nil {
+					t.Fatalf("save prompt appends: %v", err)
+				}
+				if err := replaceChatOptions(ctx, database, 1, nil, PromptAppendIDs(appends)); err != nil {
+					t.Fatalf("select chat prompt appends: %v", err)
+				}
+
+				wantTexts := make([]string, 0, len(scenario.selected))
+				for _, id := range scenario.selected {
+					for _, value := range appends {
+						if value.ID == id {
+							wantTexts = append(wantTexts, value.Text)
+						}
+					}
+				}
+				item := enqueueInboxTestItem(t, database, ctx, 1, InboxItem{
+					SubmissionID: delivery,
+					Delivery:     delivery,
+					Model:        "model",
+					AppendIDs:    scenario.selected,
+					Message: llm.Message{
+						Role:              "user",
+						Content:           "delivered prompt",
+						PromptAppendTexts: wantTexts,
+					},
+				})
+
+				// Saving definitions prunes deleted IDs from the chat selection.
+				if err := SaveSettings(ctx, database, SettingsUpdate{Model: "model", MaxToolRounds: 1, PromptAppends: scenario.remaining}); err != nil {
+					t.Fatalf("remove prompt appends: %v", err)
+				}
+
+				promotable := "input"
+				if delivery == "steer" {
+					promotable = "steer"
+				}
+				snapshot, err := GetMessageSnapshot(ctx, database, 1)
+				if err != nil {
+					t.Fatalf("GetMessageSnapshot() error: %v", err)
+				}
+				result, err := CheckpointCompletion(ctx, database, 1, snapshot, nil, promotable)
+				if err != nil {
+					t.Fatalf("CheckpointCompletion() error: %v", err)
+				}
+				if len(result.Delivered) != 1 || result.Delivered[0].ID != item.ID {
+					t.Fatalf("delivered = %#v, want item %d", result.Delivered, item.ID)
+				}
+
+				selected, err := GetChatPromptAppendIDs(ctx, database, 1)
+				if err != nil || !slices.Equal(selected, scenario.wantSelected) {
+					t.Fatalf("chat appends after %s delivery = %v, %v, want %v", delivery, selected, err, scenario.wantSelected)
+				}
+				if !slices.Equal(result.Delivered[0].Message.PromptAppendTexts, wantTexts) {
+					t.Fatalf("delivered append texts = %v, want snapshot %v", result.Delivered[0].Message.PromptAppendTexts, wantTexts)
+				}
+				messages := result.Snapshot.Messages
+				delivered := messages[len(messages)-1]
+				if delivered.Content != item.Message.Content || !slices.Equal(delivered.PromptAppendTexts, wantTexts) {
+					t.Fatalf("delivered message = %#v, want content %q and snapshot texts %v", delivered, item.Message.Content, wantTexts)
+				}
+			})
+		}
+	}
+}
+
+func TestFilterPromptAppendIDsDropsUnknownAndRepeatedIDs(t *testing.T) {
+	defined := map[string]struct{}{"brief": {}, "calm": {}, "detail": {}}
+	got := filterPromptAppendIDs([]string{"calm", "deleted", "calm", "brief"}, defined)
+	if want := []string{"calm", "brief"}; !slices.Equal(got, want) {
+		t.Fatalf("filtered append IDs = %v, want %v", got, want)
+	}
+}
+
 func TestCheckpointCompletionRollsBackAndPreservesPendingItems(t *testing.T) {
 	database := openMessagesTestDatabase(t, "")
 	ctx := inboxTestContext()
