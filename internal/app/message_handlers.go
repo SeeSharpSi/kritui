@@ -475,19 +475,20 @@ func messageCompletionHandler(database *sql.DB, registry *tools.Registry, toolCa
 
 func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request messageRequest, requestID string, tracker *toolCallTracker, toolCalls *toolCallStore, toolCallLogger *log.Logger, clientTimezone string) (terminal string, succeeded bool) {
 	turnStarted := time.Now()
-	selectedTools := request.toolNames
-	terminal = renderCompletionFragment(ctx, templates.CompletionError(request.chat, "Failed to complete message.", request.model, selectedTools))
+	fail := func(message string) string {
+		return completionFailure(ctx, database, request, requestID, message)
+	}
 
 	snapshot, err := kritui_db.GetMessageSnapshot(ctx, database, request.chatID)
 	if err != nil {
 		log.Printf("get messages: %v", err)
-		terminal = renderCompletionFragment(ctx, templates.CompletionError(request.chat, "Failed to load conversation.", request.model, selectedTools))
+		terminal = fail("Failed to load conversation.")
 		return
 	}
 	messages := snapshot.Messages
 	state, err := kritui_db.GetCompletionState(ctx, database, request.chatID)
 	if err != nil {
-		terminal = renderCompletionFragment(ctx, templates.CompletionError(request.chat, "Failed to load completion state.", request.model, selectedTools))
+		terminal = fail("Failed to load completion state.")
 		return
 	}
 	if len(messages) == 0 || (messages[len(messages)-1].Role != "user" && !state.Pending) {
@@ -497,20 +498,20 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 	systemPrompt, err := kritui_db.GetSystemPrompt(ctx, database)
 	if err != nil {
 		log.Printf("get system prompt: %v", err)
-		terminal = renderCompletionFragment(ctx, templates.CompletionError(request.chat, "Failed to load settings.", request.model, selectedTools))
+		terminal = fail("Failed to load settings.")
 		return
 	}
 	provider, err := resolveProviderConfig(ctx, database, request.providerID)
 	if err != nil {
 		log.Printf("get provider config: %v", err)
-		terminal = renderCompletionFragment(ctx, templates.CompletionError(request.chat, "Failed to load model settings.", request.model, selectedTools))
+		terminal = fail("Failed to load model settings.")
 		return
 	}
 	effectiveConfig := providerConfig(provider)
 	preferredEndpoint, err := kritui_db.GetModelEndpointType(ctx, database, provider.ID, request.model)
 	if err != nil {
 		log.Printf("get model endpoint type: %v", err)
-		terminal = renderCompletionFragment(ctx, templates.CompletionError(request.chat, "Failed to load model settings.", request.model, selectedTools))
+		terminal = fail("Failed to load model settings.")
 		return
 	}
 	client, err := llm.New(effectiveConfig.APIKey, request.model, effectiveConfig.Endpoint, llm.ClientOptions{
@@ -526,13 +527,13 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 	})
 	if err != nil {
 		log.Printf("configure llm: %v", err)
-		terminal = renderCompletionFragment(ctx, templates.CompletionError(request.chat, "Failed to configure model.", request.model, selectedTools))
+		terminal = fail("Failed to configure model.")
 		return
 	}
 	compaction, err := maybeCompactChat(ctx, database, request.chatID, provider, request.model, messages, false, estimatePromptOverhead(systemPrompt, request.selected))
 	if err != nil {
 		log.Printf("compact context: %v", err)
-		terminal = renderCompletionFragment(ctx, templates.CompletionError(request.chat, "Failed to compact the conversation.", request.model, selectedTools))
+		terminal = fail("Failed to compact the conversation.")
 		return
 	}
 	if compaction.created {
@@ -558,7 +559,7 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 	conversationMessages, err := prepareMessagesForModel(ctx, messages, modelInfo)
 	if err != nil {
 		log.Printf("prepare attachments: %v", err)
-		terminal = renderCompletionFragment(ctx, templates.CompletionError(request.chat, completionErrorMessage(err), request.model, selectedTools))
+		terminal = fail(completionErrorMessage(err))
 		return
 	}
 	conversationMessages = messagesWithPromptAppendTexts(conversationMessages)
@@ -569,7 +570,7 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 		configs, err := kritui_db.GetMCPServerConfigs(ctx, database, request.mcpTools)
 		if err != nil {
 			log.Printf("get MCP server configs: %v", err)
-			terminal = renderCompletionFragment(ctx, templates.CompletionError(request.chat, "Failed to load MCP server settings.", request.model, selectedTools))
+			terminal = fail("Failed to load MCP server settings.")
 			return
 		}
 		remoteConfigs := make([]mcptools.ServerConfig, 0, len(configs))
@@ -584,7 +585,7 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 		mcpSession, err = mcptools.Connect(ctx, remoteConfigs)
 		if err != nil {
 			log.Printf("connect MCP servers: %v", err)
-			terminal = renderCompletionFragment(ctx, templates.CompletionError(request.chat, "Failed to connect to MCP servers.", request.model, selectedTools))
+			terminal = fail("Failed to connect to MCP servers.")
 			return
 		}
 		defer func() {
@@ -595,7 +596,7 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 		conversationRegistry, err = conversationRegistry.With(mcpSession.Tools()...)
 		if err != nil {
 			log.Printf("register MCP tools: %v", err)
-			terminal = renderCompletionFragment(ctx, templates.CompletionError(request.chat, "Failed to configure MCP tools.", request.model, selectedTools))
+			terminal = fail("Failed to configure MCP tools.")
 			return
 		}
 	}
@@ -608,7 +609,7 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 	}, conversationMessages...)
 	if err != nil {
 		log.Printf("configure conversation: %v", err)
-		terminal = renderCompletionFragment(ctx, templates.CompletionError(request.chat, "Failed to configure conversation.", request.model, selectedTools))
+		terminal = fail("Failed to configure conversation.")
 		return
 	}
 	turnOverhead := estimatePromptOverhead(systemPrompt, request.selected)
@@ -673,19 +674,19 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 	maxToolRounds, err := kritui_db.GetMaxToolRounds(ctx, database, llm.DefaultMaxToolCallRounds)
 	if err != nil {
 		log.Printf("get max tool rounds: %v", err)
-		terminal = renderCompletionFragment(ctx, templates.CompletionError(request.chat, "Failed to load settings.", request.model, selectedTools))
+		terminal = fail("Failed to load settings.")
 		return
 	}
 	toolResultElision, err := kritui_db.GetToolResultElision(ctx, database)
 	if err != nil {
 		log.Printf("get tool result elision: %v", err)
-		terminal = renderCompletionFragment(ctx, templates.CompletionError(request.chat, "Failed to load settings.", request.model, selectedTools))
+		terminal = fail("Failed to load settings.")
 		return
 	}
 	compactionPrompt, err := kritui_db.GetCompactionPrompt(ctx, database)
 	if err != nil {
 		log.Printf("get compaction prompt: %v", err)
-		terminal = renderCompletionFragment(ctx, templates.CompletionError(request.chat, "Failed to load settings.", request.model, selectedTools))
+		terminal = fail("Failed to load settings.")
 		return
 	}
 	var summarizer *llm.Client
@@ -694,19 +695,19 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 		summaryProviderID, providerErr := kritui_db.GetToolResultElisionSummaryProviderID(ctx, database)
 		if providerErr != nil {
 			log.Printf("get summary provider: %v", providerErr)
-			terminal = renderCompletionFragment(ctx, templates.CompletionError(request.chat, "Failed to load model settings.", request.model, selectedTools))
+			terminal = fail("Failed to load model settings.")
 			return
 		}
 		summaryProvider, providerErr := resolveProviderConfig(ctx, database, summaryProviderID)
 		if providerErr != nil {
 			log.Printf("configure summary provider: %v", providerErr)
-			terminal = renderCompletionFragment(ctx, templates.CompletionError(request.chat, "Failed to configure summary model.", request.model, selectedTools))
+			terminal = fail("Failed to configure summary model.")
 			return
 		}
 		summaryEndpoint, err := kritui_db.GetModelEndpointType(ctx, database, summaryProvider.ID, summaryModel)
 		if err != nil {
 			log.Printf("get summary model endpoint type: %v", err)
-			terminal = renderCompletionFragment(ctx, templates.CompletionError(request.chat, "Failed to load model settings.", request.model, selectedTools))
+			terminal = fail("Failed to load model settings.")
 			return
 		}
 		summarizer, err = llm.New(summaryProvider.APIKey, summaryModel, summaryProvider.Endpoint, llm.ClientOptions{
@@ -720,19 +721,22 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 		})
 		if err != nil {
 			log.Printf("configure summary model: %v", err)
-			terminal = renderCompletionFragment(ctx, templates.CompletionError(request.chat, "Failed to configure summary model.", request.model, selectedTools))
+			terminal = fail("Failed to configure summary model.")
 			return
 		}
 	}
 	conversation.SetMaxToolRounds(maxToolRounds)
 	if err := conversation.SetToolResultElision(toolResultElision, summarizer); err != nil {
 		log.Printf("configure tool result elision: %v", err)
-		terminal = renderCompletionFragment(ctx, templates.CompletionError(request.chat, "Failed to configure conversation.", request.model, selectedTools))
+		terminal = fail("Failed to configure conversation.")
 		return
 	}
 	conversation.SetToolResultSummaryPrompt(compactionPrompt)
 	conversation.SetToolCallLogger(toolCallLogger)
 	conversation.SetToolCallObserver(tracker.observe)
+	conversation.SetToolProgress(func(ctx context.Context, assistant llm.Message, results []llm.Message) error {
+		return kritui_db.SaveToolProgress(ctx, database, request.chatID, snapshot, assistant, results)
+	})
 	conversation.SetToolResultElisionObserver(func(observerContext context.Context, results []llm.ToolResultElision) error {
 		toolCalls.workMu.Lock()
 		defer toolCalls.workMu.Unlock()
@@ -753,25 +757,32 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 			latestCompactionForDisplay(observerContext, database, request.chatID))
 		return nil
 	})
-	conversation.SetRoundBoundary(func(boundaryContext context.Context, boundary llm.ConversationBoundary) (llm.ConversationInput, error) {
+	checkpointRound := func(boundaryContext context.Context, boundary llm.ConversationBoundary) ([]kritui_db.InboxItem, error) {
 		toolCalls.workMu.Lock()
 		defer toolCalls.workMu.Unlock()
 		if err := boundaryContext.Err(); err != nil {
-			return llm.ConversationInput{}, err
+			return nil, err
 		}
 		checkpoint, err := kritui_db.CheckpointCompletion(boundaryContext, database, request.chatID, snapshot, boundary.Generated, "steer")
 		if err != nil {
-			return llm.ConversationInput{}, err
+			return nil, err
 		}
 		snapshot = checkpoint.Snapshot
 		inbox, err := kritui_db.GetInbox(boundaryContext, database, request.chatID)
 		if err != nil {
-			return llm.ConversationInput{}, err
+			return nil, err
 		}
 		tracker.presentCheckpoint(boundaryContext, request.chat, snapshot.Messages, inbox,
 			latestCompactionForDisplay(boundaryContext, database, request.chatID))
+		return checkpoint.Delivered, nil
+	}
+	conversation.SetRoundBoundary(func(boundaryContext context.Context, boundary llm.ConversationBoundary) (llm.ConversationInput, error) {
+		delivered, err := checkpointRound(boundaryContext, boundary)
+		if err != nil {
+			return llm.ConversationInput{}, err
+		}
 		input := llm.ConversationInput{}
-		for _, item := range checkpoint.Delivered {
+		for _, item := range delivered {
 			boundarySupport := modelInfo
 			if !modelInfoKnown && (hasImageAttachments(item.Message.Attachments) || hasPDFAttachments(item.Message.Attachments)) {
 				boundarySupport, _ = modelSupportWithClient(boundaryContext, client, request.model, effectiveConfig.Endpoint)
@@ -798,7 +809,7 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 		configs, err := kritui_db.GetGitHostConfigs(ctx, database)
 		if err != nil {
 			log.Printf("get git host configs: %v", err)
-			terminal = renderCompletionFragment(ctx, templates.CompletionError(request.chat, "Failed to load Git settings.", request.model, selectedTools))
+			terminal = fail("Failed to load Git settings.")
 			return
 		}
 		hosts := make([]git.HostConfig, 0, len(configs))
@@ -826,7 +837,7 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 		if errors.Is(completionErr, kritui_db.ErrConversationConflict) {
 			message = "Conversation changed while the response was being generated. Retry the completion."
 		}
-		terminal = renderCompletionFragment(ctx, templates.CompletionErrorWithReference(request.chat, message, requestID, request.model, selectedTools))
+		terminal = fail(message)
 		return
 	}
 	if err := kritui_db.SetLatestAssistantDuration(ctx, database, request.chatID, time.Since(turnStarted).Milliseconds()); err != nil {
@@ -1583,11 +1594,35 @@ func renderMessageEditError(w http.ResponseWriter, r *http.Request, status int, 
 	}
 }
 
+func completionFailure(ctx context.Context, database *sql.DB, request messageRequest, requestID, message string) string {
+	failure := kritui_db.CompletionFailure{Message: message, RequestID: requestID}
+	if err := kritui_db.SaveCompletionFailure(ctx, database, request.chatID, failure); err != nil && ctx.Err() == nil {
+		log.Printf("completion %s: save diagnostic: %v", requestID, err)
+	}
+	return renderCompletionFragment(ctx, templates.CompletionErrorWithReference(request.chat, message, requestID, request.model, request.toolNames))
+}
+
 func completionErrorMessage(err error) string {
 	const fallback = "An unexpected provider or server error occurred while completing the message. Check the server logs and retry the completion."
 
 	if err == nil {
 		return fallback
+	}
+	switch {
+	case errors.Is(err, llm.ErrEmptyResponse):
+		return "The model returned no assistant text or tool calls. Retry the completion."
+	case errors.Is(err, llm.ErrInvalidResponse):
+		return "The model returned an invalid assistant response or tool call. Retry the completion."
+	case errors.Is(err, llm.ErrIncompleteResponse):
+		return "The model stopped before finishing its response. Check the output limit or request a shorter answer."
+	case errors.Is(err, llm.ErrFilteredResponse):
+		return "The provider filtered the response. Revise the request."
+	case errors.Is(err, llm.ErrRepeatedToolFailure):
+		return "The model repeated the same failed tool calls three times. Check the tool errors before retrying."
+	case errors.Is(err, ErrNothingToCompact), errors.Is(err, llm.ErrOverflowUnchanged):
+		return "The request exceeds the model context window and cannot be reduced further. Shorten the input or use a larger context window."
+	case errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, io.EOF):
+		return "The provider connection closed before the response was complete. Retry the completion."
 	}
 	if errors.Is(err, context.Canceled) {
 		return "Completion request was canceled. Retry the completion."

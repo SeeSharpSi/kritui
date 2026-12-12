@@ -1430,7 +1430,8 @@ func TestInboxToolBatchFailureRetryUsesStoredStateOnly(t *testing.T) {
 	}
 	reloadBody := reloadResponse.Body.String()
 	requireContains(t, reloadBody,
-		"Completion was interrupted. Retry the completion.",
+		"Model endpoint returned HTTP 500: Internal Server Error.",
+		"Diagnostic ID:", requestID,
 		`hx-post="/messages/retry?chat=`+strconv.FormatInt(chatID, 10)+`"`,
 		`name="model" value="`+model+`"`,
 		`name="tool" value="inbox_test_probe"`,

@@ -124,8 +124,12 @@ func admitPrompt(ctx context.Context, database *sql.DB, registry *tools.Registry
 	if err := kritui_db.SetChatReasoningEffort(ctx, database, request.chatID, request.reasoningEffort); err != nil {
 		return promptAdmission{}, err
 	}
-	if err := kritui_db.SetCompletionState(ctx, database, request.chatID, kritui_db.CompletionState{Pending: true, Model: request.model, ProviderID: request.providerID, Tools: request.toolNames, ReasoningEffort: request.reasoningEffort}); err != nil {
-		return promptAdmission{}, err
+	// A pending turn can still have a recovery journal. The worker consumes it
+	// before replacing the completion state.
+	if !state.Pending {
+		if err := kritui_db.SetCompletionState(ctx, database, request.chatID, kritui_db.CompletionState{Pending: true, Model: request.model, ProviderID: request.providerID, Tools: request.toolNames, ReasoningEffort: request.reasoningEffort}); err != nil {
+			return promptAdmission{}, err
+		}
 	}
 	admission.inbox, err = kritui_db.GetInbox(ctx, database, request.chatID)
 	if err != nil {
@@ -228,7 +232,7 @@ func runMessageCompletion(ctx context.Context, database *sql.DB, registry *tools
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			log.Printf("completion %s: complete message panic: %v", requestID, recovered)
-			terminal = renderCompletionFragment(ctx, templates.CompletionErrorWithReference(request.chat, "The server encountered an unexpected error while completing this message. Check the server logs and retry the completion.", requestID, request.model, request.toolNames))
+			terminal = completionFailure(ctx, database, request, requestID, "The server encountered an unexpected error while completing this message. Check the server logs and retry the completion.")
 		}
 		if !settled {
 			store.workMu.Lock()
@@ -246,11 +250,15 @@ func runMessageCompletion(ctx context.Context, database *sql.DB, registry *tools
 	store.workMu.Lock()
 	err := ctx.Err()
 	if err == nil {
+		err = kritui_db.RecoverToolProgress(ctx, database, request.chatID)
+	}
+	if err == nil {
 		err = kritui_db.SetCompletionState(ctx, database, request.chatID, kritui_db.CompletionState{Pending: true, Model: request.model, ProviderID: request.providerID, Tools: request.toolNames, ReasoningEffort: request.reasoningEffort})
 	}
 	store.workMu.Unlock()
 	if err != nil {
-		terminal = renderCompletionFragment(ctx, templates.MessageError("Failed to prepare completion."))
+		log.Printf("completion %s: prepare worker: %v", requestID, err)
+		terminal = completionFailure(ctx, database, request, requestID, "Failed to prepare completion.")
 		return
 	}
 	for {
@@ -271,7 +279,7 @@ func runMessageCompletion(ctx context.Context, database *sql.DB, registry *tools
 		}
 		if err != nil {
 			store.workMu.Unlock()
-			terminal = renderCompletionFragment(ctx, templates.CompletionError(request.chat, "Failed to advance prompt inbox.", request.model, request.toolNames))
+			terminal = completionFailure(ctx, database, request, requestID, "Failed to advance prompt inbox.")
 			return
 		}
 		if len(next.Delivered) == 0 {
@@ -283,7 +291,7 @@ func runMessageCompletion(ctx context.Context, database *sql.DB, registry *tools
 			}
 			store.workMu.Unlock()
 			if err != nil {
-				terminal = renderCompletionFragment(ctx, templates.CompletionError(request.chat, "Failed to finish completion.", request.model, request.toolNames))
+				terminal = completionFailure(ctx, database, request, requestID, "Failed to finish completion.")
 			}
 			return
 		}
@@ -309,7 +317,7 @@ func runMessageCompletion(ctx context.Context, database *sql.DB, registry *tools
 		}
 		store.workMu.Unlock()
 		if err != nil {
-			terminal = renderCompletionFragment(ctx, templates.CompletionError(request.chat, "Failed to configure queued prompt.", request.model, request.toolNames))
+			terminal = completionFailure(ctx, database, request, requestID, "Failed to configure queued prompt.")
 			return
 		}
 	}
@@ -488,9 +496,11 @@ func startInboxLocked(ctx context.Context, database *sql.DB, registry *tools.Reg
 	if err != nil {
 		return resumedPrompt{}, err
 	}
-	state.Pending = true
-	if err := kritui_db.SetCompletionState(ctx, database, chatID, state); err != nil {
-		return resumedPrompt{}, err
+	if !state.Pending {
+		state.Pending = true
+		if err := kritui_db.SetCompletionState(ctx, database, chatID, state); err != nil {
+			return resumedPrompt{}, err
+		}
 	}
 	id, err := store.createForUser(kritui_db.UserID(ctx), chatID, request.model, request.toolNames)
 	if err != nil {

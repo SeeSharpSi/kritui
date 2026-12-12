@@ -266,6 +266,7 @@ func homeHandler(database *sql.DB, toolRegistry *tools.Registry, commandRegistry
 			CompletionStarted:         completion.started,
 			CompletionStartedAt:       completion.startedAt,
 			CompletionInterrupted:     completionState.Pending && !completionActive,
+			CompletionFailure:         completionState.Failure,
 			CompletionStopped:         completionState.Stopped && !completionActive,
 			Inbox:                     inbox,
 			CommandDefinitions:        commandRegistry.Definitions(),
@@ -547,7 +548,7 @@ func chatStateHandler(database *sql.DB, toolCalls *toolCallStore) http.HandlerFu
 		var snapshot bytes.Buffer
 		chat := strconv.FormatInt(chatID, 10)
 		compactionView := latestCompactionForDisplay(r.Context(), database, chatID)
-		if err := templates.ChatStateSnapshotStarted(chat, messages, inbox, compactionView, completion.requestID, model, tools, completion.startedAt, active, interrupted, stopped).Render(r.Context(), &snapshot); err != nil {
+		if err := templates.ChatStateWithFailure(chat, messages, inbox, compactionView, completion.requestID, model, tools, completion.startedAt, active, interrupted, stopped, completionState.Failure).Render(r.Context(), &snapshot); err != nil {
 			log.Printf("render chat state snapshot: %v", err)
 			renderPageError(w, r, http.StatusInternalServerError, "Failed to render chat state.")
 			return

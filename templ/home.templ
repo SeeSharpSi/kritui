@@ -63,6 +63,7 @@ type HomeData struct {
 	CompletionStarted        bool
 	CompletionStartedAt      int64
 	CompletionInterrupted    bool
+	CompletionFailure        kritui_db.CompletionFailure
 	CompletionStopped        bool
 	Inbox                    []kritui_db.InboxItem
 	CommandDefinitions       []commands.Definition
@@ -82,7 +83,7 @@ templ Home(data HomeData) {
 								} else if data.CompletionStopped {
 									@CompletionStopped()
 								} else if data.CompletionInterrupted || len(data.Messages) > 0 && data.Messages[len(data.Messages)-1].Role == "user" {
-									@CompletionError(data.ChatID, "Completion was interrupted. Retry the completion.", data.SelectedModel, data.EnabledTools)
+									@InterruptedCompletion(data.ChatID, data.SelectedModel, data.EnabledTools, data.CompletionFailure)
 								}
 							}
 							<div id="page-panel">

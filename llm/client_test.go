@@ -585,8 +585,9 @@ func TestCompleteValidatesChatCompletionResponse(t *testing.T) {
 			wantError: "has no function name",
 		},
 		{
-			name:   "valid length response",
-			choice: `{"message":{"role":"assistant","content":"partial"},"finish_reason":"length"}`,
+			name:      "truncated length response",
+			choice:    `{"message":{"role":"assistant","content":"partial"},"finish_reason":"length"}`,
+			wantError: "incomplete provider response",
 		},
 		{
 			name:   "missing finish reason with content",
@@ -882,7 +883,7 @@ func TestCompleteDoesNotFallbackOnOtherStatus(t *testing.T) {
 	if !errors.As(err, &apiError) || apiError.StatusCode != http.StatusBadGateway {
 		t.Fatalf("complete() error = %v, want HTTP 502 APIError", err)
 	}
-	if !slices.Equal(paths, []string{"/v1/responses"}) {
+	if !slices.Equal(paths, []string{"/v1/responses", "/v1/responses", "/v1/responses"}) {
 		t.Errorf("request paths = %v, want no fallback", paths)
 	}
 }

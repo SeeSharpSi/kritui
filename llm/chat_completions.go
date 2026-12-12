@@ -102,7 +102,7 @@ func (c *Client) completeChat(ctx context.Context, endpoint endpointCandidate, m
 		return Message{}, err
 	}
 	if len(response.Choices) == 0 {
-		return Message{}, errors.New("llm: response contained no choices")
+		return Message{}, invalidResponse{errors.New("llm: response contained no choices")}
 	}
 
 	choice := response.Choices[0]
@@ -114,7 +114,7 @@ func (c *Client) completeChat(ctx context.Context, endpoint endpointCandidate, m
 		}
 	}
 	if err := validateChatCompletion(choice.Message, finishReason); err != nil {
-		return Message{}, err
+		return Message{}, invalidResponse{err}
 	}
 
 	message := choice.Message
@@ -145,7 +145,11 @@ func validateChatCompletion(message Message, finishReason string) error {
 		if len(message.ToolCalls) == 0 {
 			return errors.New("llm: response finished with tool_calls but contained no tool calls")
 		}
-	case "stop", "length", "content_filter":
+	case "length":
+		return fmt.Errorf("%w: length", ErrIncompleteResponse)
+	case "content_filter":
+		return ErrFilteredResponse
+	case "stop":
 		if len(message.ToolCalls) > 0 {
 			return fmt.Errorf("llm: finish reason %q cannot contain tool calls", finishReason)
 		}

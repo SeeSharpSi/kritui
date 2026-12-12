@@ -373,6 +373,8 @@ CREATE TABLE IF NOT EXISTS inbox_attachments (
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS completion_state (
+    failure TEXT,
+    tool_progress TEXT,
     reasoning_effort TEXT NOT NULL DEFAULT '',
     chat_id INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
     pending INTEGER NOT NULL DEFAULT 0 CHECK (pending IN (0, 1)),
@@ -398,4 +400,4 @@ CREATE TABLE IF NOT EXISTS models_dev_cache (
     payload BLOB NOT NULL
 ) STRICT;
 
-PRAGMA user_version = 44;
+PRAGMA user_version = 45;

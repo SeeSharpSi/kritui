@@ -106,6 +106,10 @@ func (c *Client) completeResponse(ctx context.Context, endpoint endpointCandidat
 		Reasoning: c.reasoningConfig(),
 	}
 	var response struct {
+		Status            string `json:"status"`
+		IncompleteDetails struct {
+			Reason string `json:"reason"`
+		} `json:"incomplete_details"`
 		Model  string            `json:"model"`
 		Output []json.RawMessage `json:"output"`
 		Usage  struct {
@@ -126,6 +130,18 @@ func (c *Client) completeResponse(ctx context.Context, endpoint endpointCandidat
 		return Message{}, err
 	}
 
+	switch response.Status {
+	case "completed", "":
+	case "incomplete":
+		if response.IncompleteDetails.Reason == "content_filter" {
+			return Message{}, ErrFilteredResponse
+		}
+		return Message{}, ErrIncompleteResponse
+	case "queued", "in_progress", "cancelled":
+		return Message{}, ErrIncompleteResponse
+	default:
+		return Message{}, invalidResponse{fmt.Errorf("llm: response status %q", response.Status)}
+	}
 	usage := Usage{
 		InputTokens:       response.Usage.InputTokens,
 		OutputTokens:      response.Usage.OutputTokens,
@@ -138,7 +154,7 @@ func (c *Client) completeResponse(ctx context.Context, endpoint endpointCandidat
 	model := c.completionModel(response.Model)
 	providerMetadata, err := NewResponsesProviderMetadata(response.Output)
 	if err != nil {
-		return Message{}, err
+		return Message{}, invalidResponse{err}
 	}
 	message := Message{
 		Role:             "assistant",
@@ -148,6 +164,7 @@ func (c *Client) completeResponse(ctx context.Context, endpoint endpointCandidat
 	c.applyUsage(&message, usage)
 	for _, rawOutput := range response.Output {
 		var output struct {
+			Status    string `json:"status"`
 			Type      string `json:"type"`
 			Role      string `json:"role"`
 			CallID    string `json:"call_id"`
@@ -161,6 +178,9 @@ func (c *Client) completeResponse(ctx context.Context, endpoint endpointCandidat
 		}
 		if err := json.Unmarshal(rawOutput, &output); err != nil {
 			return Message{}, fmt.Errorf("llm: decode response output: %w", err)
+		}
+		if (output.Type == "message" || output.Type == "function_call") && output.Status != "" && output.Status != "completed" {
+			return Message{}, ErrIncompleteResponse
 		}
 		switch output.Type {
 		case "message":
@@ -187,10 +207,10 @@ func (c *Client) completeResponse(ctx context.Context, endpoint endpointCandidat
 		}
 	}
 	if message.Content == "" && len(message.ToolCalls) == 0 {
-		return Message{}, errors.New("llm: response contained no assistant output")
+		return Message{}, fmt.Errorf("llm: response contained no assistant output: %w", ErrEmptyResponse)
 	}
 	if err := validateAssistantMessage(message); err != nil {
-		return Message{}, err
+		return Message{}, invalidResponse{err}
 	}
 	return message, nil
 }

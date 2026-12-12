@@ -151,6 +151,33 @@ type llmMessageFixture struct {
 	content string
 }
 
+func TestAutomaticSummaryFailurePreservesHistory(t *testing.T) {
+	db := openTestDatabase(t)
+	attempts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts++
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+	provider := providerEntry{ID: kritui_db.EnvProviderID, Endpoint: server.URL + "/v1/responses", APIKey: "test-key"}
+	rememberContextWindow(provider, "main-model", 2000)
+	if _, err := db.Exec("INSERT INTO chats(id) VALUES(1)"); err != nil {
+		t.Fatal(err)
+	}
+	messages := []llm.Message{
+		{ID: 1, Role: "user", Content: strings.Repeat("word ", 2000)},
+		{ID: 2, Role: "assistant", Content: "previous answer"},
+		{ID: 3, Role: "user", Content: "current prompt"},
+	}
+	out, err := maybeCompactChat(t.Context(), db, 1, provider, "main-model", messages, false, 0)
+	if err != nil || attempts != 1 || out.created || len(out.messages) != 3 || out.messages[0].Content != messages[0].Content {
+		t.Fatalf("automatic summary: err=%v attempts=%d created=%v messages=%d", err, attempts, out.created, len(out.messages))
+	}
+	if _, err := maybeCompactChat(t.Context(), db, 1, provider, "main-model", messages, true, 0); err == nil {
+		t.Fatal("forced compaction hid a provider failure")
+	}
+}
+
 func TestCompactionThreshold(t *testing.T) {
 	cases := []struct {
 		window int
@@ -341,8 +368,8 @@ func TestCompletionRecoversFromContextOverflowOnce(t *testing.T) {
 		INSERT INTO chats (id) VALUES (1);
 		INSERT INTO messages (chat_id, position, role, content) VALUES
 			(1, 0, 'user', 'older question'),
-			(1, 1, 'assistant', 'older answer')
-	`); err != nil {
+			(1, 1, 'assistant', ?)
+	`, strings.Repeat("older answer ", 100)); err != nil {
 		t.Fatal(err)
 	}
 	insertAcceptedUser(t, database, 1, "new question")

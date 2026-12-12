@@ -94,7 +94,11 @@ func TestCompleteDoesNotFallbackOnUnrelatedErrors(t *testing.T) {
 			if apiError.Message == "" {
 				t.Errorf("APIError message is empty; structured error message extraction failed")
 			}
-			if !slices.Equal(paths, []string{"/v1/responses"}) {
+			want := []string{"/v1/responses"}
+			if test.status == 429 || test.status == 502 {
+				want = []string{"/v1/responses", "/v1/responses", "/v1/responses"}
+			}
+			if !slices.Equal(paths, want) {
 				t.Errorf("request paths = %v, want no fallback", paths)
 			}
 		})

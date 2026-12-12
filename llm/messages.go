@@ -90,6 +90,10 @@ func (c *Client) completeMessages(ctx context.Context, endpoint endpointCandidat
 		return Message{}, err
 	}
 
+	switch response.StopReason {
+	case "max_tokens", "model_context_window_exceeded", "pause_turn":
+		return Message{}, fmt.Errorf("%w: %s", ErrIncompleteResponse, response.StopReason)
+	}
 	message := Message{Role: response.Role, Model: c.completionModel(response.Model)}
 	if message.Role == "" {
 		message.Role = "assistant"
@@ -101,7 +105,7 @@ func (c *Client) completeMessages(ctx context.Context, endpoint endpointCandidat
 		case "tool_use":
 			arguments := bytes.TrimSpace(block.Input)
 			if len(arguments) == 0 || arguments[0] != '{' || !json.Valid(arguments) {
-				return Message{}, fmt.Errorf("llm: Messages tool use %d input must be a JSON object", index)
+				return Message{}, invalidResponse{fmt.Errorf("llm: Messages tool use %d input must be a JSON object", index)}
 			}
 			message.ToolCalls = append(message.ToolCalls, ToolCall{
 				ID:   block.ID,
@@ -114,7 +118,7 @@ func (c *Client) completeMessages(ctx context.Context, endpoint endpointCandidat
 		}
 	}
 	if err := validateMessagesCompletion(message, response.StopReason); err != nil {
-		return Message{}, err
+		return Message{}, invalidResponse{err}
 	}
 	inputTokens := response.Usage.InputTokens + response.Usage.CacheReadInputTokens + response.Usage.CacheCreationInputTokens
 	totalTokens := response.Usage.TotalTokens
@@ -214,7 +218,7 @@ func validateMessagesCompletion(message Message, stopReason string) error {
 	case "":
 		// Some compatible providers omit stop_reason. Assistant validation below
 		// still requires useful content or a valid tool call.
-	case "end_turn", "stop_sequence", "max_tokens", "refusal", "stop":
+	case "end_turn", "stop_sequence", "refusal", "stop":
 		if len(message.ToolCalls) > 0 {
 			return fmt.Errorf("llm: Messages stop reason %q cannot contain tool uses", stopReason)
 		}

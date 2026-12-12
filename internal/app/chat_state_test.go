@@ -117,6 +117,12 @@ func TestChatStateSnapshotRendersActiveAndInterruptedCompletion(t *testing.T) {
 	requireContains(t, interrupted.Body.String(), "completion-error", "Completion was interrupted", "retry-model", "Retry completion")
 	assertSnapshotSibling(t, interrupted.Body.String(), `<article class="message completion-error"`)
 	requireNotContains(t, interrupted.Body.String(), `hx-trigger="load"`)
+	if err := kritui_db.SaveCompletionFailure(ctx, database, chatID, kritui_db.CompletionFailure{Message: "Output limit reached.", RequestID: "failure-123"}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := requestFor(newToolCallStore()).Body.String()
+	requireContains(t, reloaded, "Output limit reached.", "failure-123", "Retry completion")
+	requireNotContains(t, reloaded, "Completion was interrupted")
 }
 
 func assertSnapshotSibling(t *testing.T, body, sibling string) {

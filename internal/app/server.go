@@ -600,6 +600,12 @@ var databaseMigrations = []func(context.Context, *sql.Tx) error{
 	migrateCompletionDuration,
 	migrateCompletionStopped,
 	migrateToolPrompts,
+	func(ctx context.Context, tx *sql.Tx) error {
+		if err := addColumnIfMissing(ctx, tx, "completion_state", "failure", "TEXT"); err != nil {
+			return err
+		}
+		return addColumnIfMissing(ctx, tx, "completion_state", "tool_progress", "TEXT")
+	},
 }
 
 // migrateProviders adds custom LLM providers, provider references on settings,

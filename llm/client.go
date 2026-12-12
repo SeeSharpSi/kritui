@@ -303,6 +303,7 @@ type Usage struct {
 
 // APIError describes a non-successful response from the endpoint.
 type APIError struct {
+	RetryAfter string
 	StatusCode int
 	Message    string
 	Body       string
@@ -721,6 +722,24 @@ func (c *Client) postJSON(ctx context.Context, endpoint endpointCandidate, paylo
 	if err != nil {
 		return fmt.Errorf("llm: encode request: %w", err)
 	}
+	for attempt := 0; ; attempt++ {
+		err := c.postAttempt(ctx, endpoint, encoded, target)
+		delay, ok := retryDelay(err, attempt)
+		if !ok || ctx.Err() != nil {
+			return err
+		}
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= delay {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+}
+
+func (c *Client) postAttempt(ctx context.Context, endpoint endpointCandidate, encoded []byte, target any) error {
 	resp, err := c.post(ctx, endpoint, encoded)
 	if err != nil {
 		return err
@@ -1034,6 +1053,7 @@ func endpointError(resp *http.Response) error {
 	}
 
 	return &APIError{
+		RetryAfter: resp.Header.Get("Retry-After"),
 		StatusCode: resp.StatusCode,
 		Message:    message,
 		Body:       string(body),

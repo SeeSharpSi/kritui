@@ -162,6 +162,9 @@ func maybeCompactChat(ctx context.Context, database *sql.DB, chatID int64, provi
 		}
 	}
 	if len(messages) < 2 {
+		if !force {
+			return outcome, nil
+		}
 		return outcome, ErrNothingToCompact
 	}
 
@@ -187,7 +190,7 @@ func maybeCompactChat(ctx context.Context, database *sql.DB, chatID int64, provi
 
 	summary, keepMessageID, summarized, kept, previous, size, usage, err := summarizeConversation(ctx, provider, model, summaryModel, messages, compaction, found, overheadTokens, settings)
 	if err != nil {
-		if !force && errors.Is(err, ErrNothingToCompact) {
+		if !force && ctx.Err() == nil {
 			log.Printf("automatic compaction skipped for chat %d: %v", chatID, err)
 			return outcome, nil
 		}
@@ -516,11 +519,8 @@ func completeCompactionSummary(ctx context.Context, client *llm.Client, messages
 	return summary, usage, nil
 }
 
-// isCompactionEmptyCompletionError matches the llm package's rejection of an
-// assistant response with no text or tool calls. That package has no exported
-// sentinel for this validation error.
 func isCompactionEmptyCompletionError(err error) bool {
-	return err != nil && err.Error() == "llm: assistant message must contain content or tool calls"
+	return errors.Is(err, llm.ErrEmptyResponse)
 }
 
 // completeCompactionAttempt gives each provider request its own deadline so a

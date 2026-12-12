@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,9 @@ const (
 	// explicit limit is configured.
 	DefaultMaxToolCallRounds = 16
 	toolErrorPrefix          = "Tool error: "
+	// UnknownToolOutcome is saved only when recovery cannot establish whether
+	// an interrupted invocation had external effects.
+	UnknownToolOutcome = toolErrorPrefix + "Interrupted with unknown outcome. Verify external state before repeating this operation."
 )
 
 // MaxToolRoundsError reports that consecutive tool-call rounds reached the
@@ -51,6 +55,7 @@ type Conversation struct {
 	maxToolRounds     int
 	toolCallLogger    *log.Logger
 	toolCallObserver  func(ToolCall, bool, string)
+	toolProgress      func(context.Context, Message, []Message) error
 	roundBoundary     func(context.Context, ConversationBoundary) (ConversationInput, error)
 	messages          []Message
 	toolResultElision ToolResultElisionConfig
@@ -60,6 +65,12 @@ type Conversation struct {
 	summaryCache      map[int]string
 	requestShaper     func(context.Context, []Message, []tools.Definition) ([]Message, error)
 	overflowHandler   func(context.Context) error
+}
+
+// SetToolProgress records the completed prefix before starting each call and
+// once after the last call. A storage error must stop further execution.
+func (c *Conversation) SetToolProgress(save func(context.Context, Message, []Message) error) {
+	c.toolProgress = save
 }
 
 // SetToolCallLogger configures logging for tool names, arguments, and results.
@@ -167,9 +178,7 @@ func (c *Conversation) SetRequestShaper(shaper func(context.Context, []Message, 
 	}
 }
 
-// SetOverflowHandler installs a one-shot recovery callback for provider
-// requests rejected as too long. Returning nil retries once with a reshaped
-// request; any error aborts the completion.
+// SetOverflowHandler permits one smaller retry per provider round.
 func (c *Conversation) SetOverflowHandler(handler func(context.Context) error) {
 	if c != nil {
 		c.overflowHandler = handler
@@ -221,6 +230,10 @@ func (c *Conversation) Complete(ctx context.Context) error {
 	}
 
 	toolRounds := 0
+	var rejectedSize int
+	var lastFailure [sha256.Size]byte
+	repeats := 0
+	uncertain := unresolvedCalls(c.messages)
 	boundaryCursor := 0
 	if c.roundBoundary != nil {
 		injected, err := c.invokeRoundBoundary(ctx, ConversationBoundary{NeedsContinuation: true})
@@ -253,18 +266,21 @@ func (c *Conversation) Complete(ctx context.Context) error {
 			}
 			requestMessages = shaped
 		}
+		if rejectedSize > 0 && requestSize(requestMessages) >= rejectedSize {
+			return ErrOverflowUnchanged
+		}
 		completion, err := c.client.complete(ctx, requestMessages, definitions)
 		if err != nil {
-			if c.overflowHandler != nil && IsContextOverflowError(err) {
-				handler := c.overflowHandler
-				c.overflowHandler = nil
-				if handlerErr := handler(ctx); handlerErr != nil {
+			if rejectedSize == 0 && c.overflowHandler != nil && IsContextOverflowError(err) {
+				rejectedSize = requestSize(requestMessages)
+				if handlerErr := c.overflowHandler(ctx); handlerErr != nil {
 					return fmt.Errorf("llm: context overflow recovery: %w", handlerErr)
 				}
 				continue
 			}
 			return err
 		}
+		rejectedSize = 0
 		if err := validateAssistantMessage(completion); err != nil {
 			return err
 		}
@@ -287,6 +303,7 @@ func (c *Conversation) Complete(ctx context.Context) error {
 				return nil
 			}
 			toolRounds = 0
+			repeats = 0
 			continue
 		}
 		if toolRounds >= c.maxToolRounds {
@@ -294,13 +311,22 @@ func (c *Conversation) Complete(ctx context.Context) error {
 		}
 		c.messages = append(c.messages, cloneMessage(completion))
 
+		resultStart := len(c.messages)
 		for _, call := range calls {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			result, err := c.executeToolCall(ctx, call)
-			if err != nil {
-				return err
+			if c.toolProgress != nil {
+				if err := c.toolProgress(ctx, completion, c.messages[resultStart:]); err != nil {
+					return err
+				}
+			}
+			result := UnknownToolOutcome
+			if len(uncertain) == 0 || !uncertain[callKey(call.Function)] {
+				result, err = c.executeToolCall(ctx, call)
+				if err != nil {
+					return err
+				}
 			}
 			c.messages = append(c.messages, Message{
 				Role:       "tool",
@@ -309,8 +335,26 @@ func (c *Conversation) Complete(ctx context.Context) error {
 			})
 		}
 
+		results := c.messages[resultStart:]
+		if c.toolProgress != nil {
+			if err := c.toolProgress(ctx, completion, results); err != nil {
+				return err
+			}
+		}
+		if fingerprint, failed := failedRound(calls, results); failed {
+			if fingerprint != lastFailure {
+				repeats = 0
+			}
+			lastFailure = fingerprint
+			repeats++
+		} else {
+			repeats = 0
+		}
 		toolRounds++
 		if c.roundBoundary == nil {
+			if repeats >= 3 {
+				return ErrRepeatedToolFailure
+			}
 			continue
 		}
 		injected, err := c.invokeRoundBoundary(ctx, ConversationBoundary{
@@ -322,9 +366,86 @@ func (c *Conversation) Complete(ctx context.Context) error {
 		}
 		if injected {
 			toolRounds = 0
+			repeats = 0
+		} else if repeats >= 3 {
+			return ErrRepeatedToolFailure
 		}
 		boundaryCursor = len(c.messages)
 	}
+}
+
+// A new provider call ID does not make a replay safe. Hold identical requests
+// for the current user turn even if the model ignores the recovery message.
+func unresolvedCalls(history []Message) map[string]bool {
+	var blocked map[string]bool
+	for i := len(history) - 1; i >= 0 && history[i].Role != "user"; i-- {
+		m := history[i]
+		if m.Role != "tool" || m.Content != UnknownToolOutcome {
+			continue
+		}
+		for j := i - 1; j >= 0; j-- {
+			if history[j].Role == "tool" {
+				continue
+			}
+			for _, call := range history[j].ToolCalls {
+				if call.ID == m.ToolCallID {
+					if blocked == nil {
+						blocked = make(map[string]bool)
+					}
+					blocked[callKey(call.Function)] = true
+				}
+			}
+			break
+		}
+	}
+	return blocked
+}
+
+func callKey(fn FunctionCall) string {
+	var args any
+	decoder := json.NewDecoder(strings.NewReader(fn.Arguments))
+	decoder.UseNumber()
+	if json.Valid([]byte(fn.Arguments)) && decoder.Decode(&args) == nil {
+		if normalized, err := json.Marshal(args); err == nil {
+			fn.Arguments = string(normalized)
+		}
+	}
+	return fn.Name + "\x00" + fn.Arguments
+}
+
+// Ignore provider call IDs. A successful call, changed arguments, or a
+// different error indicates progress, including intentional polling.
+func failedRound(calls []ToolCall, results []Message) ([sha256.Size]byte, bool) {
+	var sum [sha256.Size]byte
+	h := sha256.New()
+	enc := json.NewEncoder(h)
+	for i, result := range results {
+		if ToolErrorMessage(result.Content) == "" {
+			return sum, false
+		}
+		_ = enc.Encode([2]string{callKey(calls[i].Function), result.Content})
+	}
+	copy(sum[:], h.Sum(nil))
+	return sum, true
+}
+
+// Compare outbound history only on overflow. Tools are fixed for the round.
+// Bytes are a progress check, not a prediction of provider token counts.
+func requestSize(messages []Message) int {
+	size := 0
+	for _, m := range messages {
+		size += len(m.Role) + len(m.Content) + len(m.ToolCallID)
+		for _, a := range m.Attachments {
+			size += len(a.Data)
+		}
+		for _, call := range m.ToolCalls {
+			size += len(call.ID) + len(call.Function.Name) + len(call.Function.Arguments)
+		}
+		for _, output := range m.ProviderMetadata.responsesOutput {
+			size += len(output)
+		}
+	}
+	return size
 }
 
 func (c *Conversation) invokeRoundBoundary(ctx context.Context, boundary ConversationBoundary) (bool, error) {
@@ -407,7 +528,7 @@ func validateAssistantMessage(message Message) error {
 		return fmt.Errorf("llm: completion message role must be assistant, got %q", message.Role)
 	}
 	if strings.TrimSpace(message.Content) == "" && len(message.ToolCalls) == 0 {
-		return errors.New("llm: assistant message must contain content or tool calls")
+		return ErrEmptyResponse
 	}
 
 	seenIDs := make(map[string]struct{}, len(message.ToolCalls))

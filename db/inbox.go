@@ -71,6 +71,7 @@ type CheckpointResult struct {
 // It lets a restarted process offer a retry when the last durable message is a
 // tool result.
 type CompletionState struct {
+	Failure         CompletionFailure
 	Pending         bool
 	Stopped         bool
 	Model           string
@@ -474,6 +475,7 @@ func recordCheckpointCompletionState(ctx context.Context, db databaseExecutor, c
 	result, err := db.ExecContext(ctx, `
 		UPDATE completion_state
 		SET pending = ?,
+			failure = NULL, tool_progress = NULL,
 			stopped = CASE WHEN ? = 1 THEN 0 ELSE stopped END,
 			updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 		WHERE chat_id = ?
@@ -563,6 +565,7 @@ func writeCompletionState(ctx context.Context, db databaseExecutor, chatID int64
 		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT (chat_id) DO UPDATE SET
 			pending = excluded.pending,
+			failure = NULL, tool_progress = NULL,
 			stopped = excluded.stopped,
 			model = excluded.model,
 			provider_id = excluded.provider_id,
@@ -601,13 +604,14 @@ func GetCompletionState(ctx context.Context, db databaseExecutor, chatID int64) 
 		stopped    int
 		providerID sql.NullInt64
 		state      CompletionState
+		failure    sql.NullString
 	)
 	err = queryer.QueryRowContext(ctx, `
-		SELECT completion_state.pending, completion_state.stopped, completion_state.model, completion_state.provider_id, completion_state.reasoning_effort
+		SELECT completion_state.pending, completion_state.stopped, completion_state.model, completion_state.provider_id, completion_state.reasoning_effort, completion_state.failure
 		FROM completion_state
 		JOIN chats ON chats.id = completion_state.chat_id
 		WHERE completion_state.chat_id = ? AND chats.user_id = ?
-	`, chatID, UserID(ctx)).Scan(&pending, &stopped, &state.Model, &providerID, &state.ReasoningEffort)
+	`, chatID, UserID(ctx)).Scan(&pending, &stopped, &state.Model, &providerID, &state.ReasoningEffort, &failure)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CompletionState{}, nil
 	}
@@ -615,6 +619,11 @@ func GetCompletionState(ctx context.Context, db databaseExecutor, chatID int64) 
 		return CompletionState{}, fmt.Errorf("get completion state: %w", err)
 	}
 	state.Pending = pending == 1
+	if state.Pending && failure.Valid {
+		if err := decodeRecovery(ctx, chatID, failureScope, failure.String, &state.Failure); err != nil {
+			return CompletionState{}, err
+		}
+	}
 	state.Stopped = stopped == 1
 	state.ProviderID = nullSettingInt64(providerID)
 	state.Tools = []string{}
