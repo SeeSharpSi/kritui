@@ -218,6 +218,7 @@ func (t *toolCallTracker) finish(content string) {
 	}
 	t.terminal = content
 	t.finished = true
+	t.previewText = ""
 	close(t.updates)
 	t.updates = make(chan struct{})
 }

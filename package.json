@@ -2,10 +2,15 @@
   "name": "kritui-dev",
   "private": true,
   "scripts": {
-    "pretest:tear": "go build -o node_modules/.cache/kritui-tear ./test/tear",
-    "test:tear": "tear test test/tear/inbox.tear.ts test/tear/tool-prompts.tear.ts --runs 50 --seed 7"
+    "build:tear": "go run github.com/a-h/templ/cmd/templ@v0.3.1020 generate && go build -o node_modules/.cache/kritui-tear ./test/tear && go test -tags tear -c -o node_modules/.cache/kritui-live ./internal/app",
+    "pretest:tear": "npm run build:tear",
+    "test:tear": "tear test test/tear/*.tear.ts",
+    "tear:push": "npm run test:tear -- --runs 200 --seed 7",
+    "tear:nightly": "npm run test:tear -- --runs 2000",
+    "tear:release": "npm run test:tear -- --runs 10000"
   },
   "devDependencies": {
-    "@anomaly/tear": "0.3.0"
+    "@anomaly/tear": "0.3.0",
+    "bun": "1.4.5"
   }
 }
