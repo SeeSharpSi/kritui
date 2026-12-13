@@ -1260,14 +1260,16 @@ let historyActivityPollTimer = 0;
 async function refreshHistoryActivity(page) {
     const source = page.querySelector('.history-activity-poll');
     if (!source) return;
-    const ids = Array.from(page.querySelectorAll('#history-entries [data-chat-id]'), row => row.dataset.chatId);
+    const rows = Array.from(page.querySelectorAll('#history-entries [data-chat-id]'));
     // Match maxHistoryActivityIDs. Keep requests sequential so htmx never
     // drops a batch while the previous out-of-band updates are in flight.
     const batchSize = 100;
-    for (let start = 0; start < ids.length; start += batchSize) {
+    for (let start = 0; start < rows.length; start += batchSize) {
         if (!source.isConnected || page.hidden || document.hidden) return;
-        const batch = ids.slice(start, start + batchSize);
-        const url = `${source.dataset.activityUrl}?ids=${batch.join(',')}`;
+        const batch = rows.slice(start, start + batchSize);
+        const ids = batch.map(row => row.dataset.chatId);
+        const known = batch.map(row => row.querySelector('.history-activity')?.dataset.active === 'true' ? '1' : '0').join('');
+        const url = `${source.dataset.activityUrl}?ids=${ids.join(',')}&known=${known}`;
         await htmx.ajax('GET', url, { source, target: source, swap: 'none' });
     }
 }
@@ -1287,7 +1289,7 @@ function scheduleHistoryActivityPoll() {
         } finally {
             if (page.isConnected && !historyActivityPollTimer) scheduleHistoryActivityPoll();
         }
-    }, 10000);
+    }, page.querySelector('.history-activity[data-active="true"]') ? 10000 : 30000);
 }
 
 document.addEventListener('visibilitychange', scheduleHistoryActivityPoll);
@@ -1312,6 +1314,10 @@ function togglePanel(panelID, panelButton, restoreFocus = true) {
     });
     if (opening && panelID === 'history-page') {
         selectedPanel.dispatchEvent(new Event('history-open'));
+    }
+    const settings = document.querySelector('#settings-page[hx-get]');
+    if (settings) {
+        settings.dispatchEvent(new Event(settings.hidden ? 'htmx:abort' : 'settings-open'));
     }
     if (opening) {
         const focusTarget = selectedPanel.matches('[data-panel-initial-focus]')
@@ -2223,7 +2229,8 @@ function applyCompletionTimePreference(root) {
     const preference = scope.matches?.('#completion-time-preference')
         ? scope
         : scope.querySelector?.('#completion-time-preference')
-            ?? document.getElementById('completion-time-preference');
+            ?? document.getElementById('completion-time-preference')
+            ?? document.getElementById('initial-completion-time');
     if (!preference) {
         return;
     }

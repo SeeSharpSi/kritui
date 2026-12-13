@@ -62,6 +62,7 @@ type Message struct {
 	Role        string           `json:"role"`
 	Content     string           `json:"content"`
 	Attachments []UserAttachment `json:"-"`
+	HasEarlier  bool             `json:"-"` // Display pagination only.
 	Model       string           `json:"-"`
 	TotalTokens *int             `json:"-"`
 	Cost        *float64         `json:"-"`
@@ -347,6 +348,9 @@ type Client struct {
 	model               string
 	reasoningEffort     string
 	sessionID           string
+	cacheKey            string
+	cacheMessages       bool
+	streamText          func(string)
 	openCodeGo          bool
 	endpoints           []endpointCandidate
 	configuredEndpoint  EndpointType
@@ -386,6 +390,11 @@ type ClientOptions struct {
 	// completions, "models" fallback for model listing); only sent to
 	// OpenCode Go endpoints.
 	SessionID string
+	// CacheScope is an opaque per-account conversation identifier. Only
+	// known provider routes receive protocol-specific cache fields.
+	CacheScope string
+	// StreamText receives provisional text snapshots. Empty clears the preview.
+	StreamText func(string)
 }
 
 // New creates a client. Endpoint must be a full Responses, Messages, or Chat
@@ -449,10 +458,18 @@ func New(apiKey, model, endpoint string, options ...ClientOptions) (*Client, err
 		configuration.MaxResponseBodySize = defaultMaxResponseBodySize
 	}
 	if configuration.HTTPClient == nil {
-		configuration.HTTPClient = defaultHTTPClient()
+		configuration.HTTPClient = sharedProviderHTTPClient
 	}
 
+	var cacheKey string
+	origin := strings.ToLower(parsedEndpoint.Hostname())
+	if origin == "api.openai.com" && parsedEndpoint.Scheme == "https" {
+		cacheKey = configuration.CacheScope
+	}
 	return &Client{
+		streamText:          configuration.StreamText,
+		cacheKey:            cacheKey,
+		cacheMessages:       origin == "api.anthropic.com" && parsedEndpoint.Scheme == "https" && configuration.CacheScope != "",
 		apiKey:              apiKey,
 		model:               model,
 		reasoningEffort:     configuration.ReasoningEffort,
@@ -718,6 +735,9 @@ func modalityListSupport(modalities []string, image bool) InputSupport {
 }
 
 func (c *Client) postJSON(ctx context.Context, endpoint endpointCandidate, payload any, target any) error {
+	if c.streamText != nil {
+		defer c.streamText("")
+	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("llm: encode request: %w", err)
@@ -745,6 +765,9 @@ func (c *Client) postAttempt(ctx context.Context, endpoint endpointCandidate, en
 		return err
 	}
 	defer resp.Body.Close()
+	if c.streamText != nil && strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+		return c.decodeStream(resp.Body, endpoint.typeName, target)
+	}
 	if err := decodeJSONBody(resp.Body, c.maxResponseBodySize, target); err != nil {
 		return fmt.Errorf("llm: decode response: %w", err)
 	}
@@ -759,6 +782,9 @@ func (c *Client) post(ctx context.Context, endpoint endpointCandidate, payload [
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	if c.streamText != nil {
+		req.Header.Set("Accept", "text/event-stream, application/json")
+	}
 	if endpoint.typeName == EndpointMessages {
 		req.Header.Set("X-Api-Key", c.apiKey)
 		req.Header.Set("Anthropic-Version", "2023-06-01")
@@ -1000,6 +1026,8 @@ func isUnsupportedProtocolIdentifier(identifier string) bool {
 	}
 }
 
+var sharedProviderHTTPClient = defaultHTTPClient()
+
 func defaultHTTPClient() *http.Client {
 	return &http.Client{Transport: &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
@@ -1009,6 +1037,7 @@ func defaultHTTPClient() *http.Client {
 		}).DialContext,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   10,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: time.Second,

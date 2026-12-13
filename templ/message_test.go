@@ -53,6 +53,13 @@ func TestHomeThinkingUsesSelectedProviderForEachPicker(t *testing.T) {
 	if err := Home(home).Render(t.Context(), &output); err != nil {
 		t.Fatal(err)
 	}
+	if err := SettingsPage(SettingsPanelData{
+		Models: home.Models, ModelDetails: home.ModelDetails,
+		SelectedModel: home.DefaultModel, SelectedModelValue: home.DefaultModelValue, ReasoningEffort: home.DefaultReasoningEffort,
+		TitleGenerationModel: home.TitleGenerationModel, TitleGenerationModelValue: home.TitleGenerationModelValue, TitleReasoningEffort: home.TitleReasoningEffort,
+	}).Render(t.Context(), &output); err != nil {
+		t.Fatal(err)
+	}
 	doc, err := html.Parse(&output)
 	if err != nil {
 		t.Fatal(err)

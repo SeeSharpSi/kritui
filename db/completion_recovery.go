@@ -24,16 +24,24 @@ type toolProgress struct {
 	Cost                                                *float64
 	Estimated                                           bool
 	Results                                             []llm.Message
+	Started                                             int `json:",omitempty"`
 }
 
 // SaveToolProgress journals a batch separately from the transcript. The first
 // call without a result may be in flight; later calls have not started.
 func SaveToolProgress(ctx context.Context, db *sql.DB, chatID int64, snapshot MessageSnapshot, assistant llm.Message, results []llm.Message) error {
-	if snapshot.chatID != chatID || len(assistant.ToolCalls) == 0 || len(results) > len(assistant.ToolCalls) {
+	return SaveToolBatch(ctx, db, chatID, snapshot, assistant, results, min(len(assistant.ToolCalls), len(results)+1))
+}
+
+// SaveToolBatch reserves a contiguous wave before any tool in it can run.
+// Missing results inside that wave are uncertain, never automatically replayed.
+func SaveToolBatch(ctx context.Context, db *sql.DB, chatID int64, snapshot MessageSnapshot, assistant llm.Message, results []llm.Message, started int) error {
+	if snapshot.chatID != chatID || len(assistant.ToolCalls) == 0 || len(results) > started || started > len(assistant.ToolCalls) {
 		return ErrConversationConflict
 	}
 	progress := toolProgress{
-		Digest: snapshot.version.digest, Assistant: assistant, Results: results, Model: assistant.Model,
+		Started: started,
+		Digest:  snapshot.version.digest, Assistant: assistant, Results: results, Model: assistant.Model,
 		Input: assistant.InputTokens, Output: assistant.OutputTokens, Cached: assistant.CachedInputTokens,
 		CacheWrite: assistant.CacheWriteTokens, Reasoning: assistant.ReasoningTokens, Total: assistant.TotalTokens,
 		Cost: assistant.Cost, Estimated: assistant.CostEstimated,
@@ -87,9 +95,12 @@ func RecoverToolProgress(ctx context.Context, db *sql.DB, chatID int64) error {
 		a.ProviderMetadata = *p.Metadata
 	}
 	batch := append([]llm.Message{a}, p.Results...)
+	if p.Started == 0 {
+		p.Started = len(p.Results) + 1
+	} // legacy sequential journal
 	for i := len(p.Results); i < len(a.ToolCalls); i++ {
 		text := "Tool error: Not started because the batch was interrupted."
-		if i == len(p.Results) {
+		if i < p.Started {
 			text = llm.UnknownToolOutcome
 		}
 		batch = append(batch, llm.Message{Role: "tool", ToolCallID: a.ToolCalls[i].ID, Content: text})

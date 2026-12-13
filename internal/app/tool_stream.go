@@ -37,6 +37,7 @@ var (
 const legacyToolCallOwner int64 = kritui_db.LegacyOwnerID
 
 type toolCallTracker struct {
+	toolRevision uint64
 	mu           sync.RWMutex
 	calls        []llm.ToolCall
 	running      string
@@ -44,6 +45,9 @@ type toolCallTracker struct {
 	terminal     string
 	finished     bool
 	presentation string
+	historyKey   string
+	historyHTML  string
+	previewText  string
 	revision     uint64
 	updates      chan struct{}
 	done         chan struct{}
@@ -84,15 +88,29 @@ func newToolCallTracker() *toolCallTracker {
 	}
 }
 
+func (t *toolCallTracker) preview(text string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.finished || t.stopping || t.previewText == text {
+		return
+	}
+	t.previewText = text
+	close(t.updates)
+	t.updates = make(chan struct{})
+}
+
 func (t *toolCallTracker) observe(call llm.ToolCall, running bool, result string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.toolRevision++
 
 	if running {
 		t.calls = append(t.calls, call)
 		t.running = call.ID
-	} else if t.running == call.ID {
-		t.running = ""
+	} else {
+		if t.running == call.ID {
+			t.running = ""
+		}
 		if message := llm.ToolErrorMessage(result); message != "" {
 			t.errors[call.ID] = message
 		}
@@ -107,6 +125,8 @@ func (t *toolCallTracker) streamSnapshot() ([]llm.ToolCall, string, map[string]s
 }
 
 type toolCallSnapshot struct {
+	toolRevision uint64
+	previewText  string
 	calls        []llm.ToolCall
 	running      string
 	errors       map[string]string
@@ -126,7 +146,9 @@ func (t *toolCallTracker) snapshot() toolCallSnapshot {
 		errors[id] = message
 	}
 	return toolCallSnapshot{
-		calls: append([]llm.ToolCall(nil), t.calls...), running: t.running, errors: errors,
+		toolRevision: t.toolRevision,
+		previewText:  t.previewText,
+		calls:        append([]llm.ToolCall(nil), t.calls...), running: t.running, errors: errors,
 		terminal: t.terminal, finished: t.finished, presentation: t.presentation,
 		revision: t.revision, updates: t.updates,
 	}
@@ -151,14 +173,39 @@ func (t *toolCallTracker) presentLocked(content string) {
 // completion worker calls this, after all tools in a batch have finished.
 func (t *toolCallTracker) presentCheckpoint(ctx context.Context, chat string, messages []llm.Message, items []kritui_db.InboxItem, compaction *kritui_db.ChatCompaction) {
 	view := templates.ActiveCompletionView(messages, compaction)
-	content := renderCompletionFragment(ctx, templates.CompletionResult(chat, view.Messages, items, compaction))
+	// Only this worker writes the archive. During tool rounds the visible
+	// transcript usually hasn't changed, even when new tool calls arrive.
+	var key strings.Builder
+	if compaction != nil {
+		fmt.Fprintf(&key, "c%d;", compaction.ID)
+	}
+	for _, m := range view.Messages {
+		fmt.Fprintf(&key, "%d;", m.ID)
+		for _, call := range m.ToolCalls {
+			if call.ResultElided {
+				key.WriteString(call.ID)
+				key.WriteByte(';')
+			}
+		}
+	}
+	if t.historyHTML == "" || key.String() != t.historyKey {
+		t.historyHTML = renderCompletionFragment(ctx, templates.CompletionCheckpoint(chat, view.Messages, compaction))
+		t.historyKey = key.String()
+	}
+	content := t.historyHTML + renderCompletionFragment(ctx, templates.InboxCheckpoint(chat, items))
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.calls = view.ToolCalls
+	t.toolRevision++
 	t.running = ""
 	t.errors = view.ToolErrors
 	if t.errors == nil {
 		t.errors = make(map[string]string)
+	}
+	if t.presentation == content {
+		close(t.updates)
+		t.updates = make(chan struct{})
+		return
 	}
 	t.presentLocked(content)
 }
@@ -443,6 +490,9 @@ func messageToolStreamHandlerWithHeartbeat(toolCalls *toolCallStore, heartbeatIn
 		heartbeat := time.NewTicker(heartbeatInterval)
 		defer heartbeat.Stop()
 		var presentationRevision uint64
+		var toolRevision uint64
+		first := true
+		var preview string
 
 		for {
 			select {
@@ -467,13 +517,27 @@ func messageToolStreamHandlerWithHeartbeat(toolCalls *toolCallStore, heartbeatIn
 				}
 				presentationRevision = state.revision
 			}
-			var content strings.Builder
-			if err := templates.ToolCalls(state.calls, state.running, state.errors).Render(r.Context(), &content); err != nil {
-				log.Printf("render tool-call stream: %v", err)
-				return
+			if preview != state.previewText {
+				swap, text := "innerHTML", state.previewText
+				if preview != "" && strings.HasPrefix(text, preview) {
+					swap, text = "beforeend", text[len(preview):]
+				}
+				if err := writeServerSentPartial(w, "#completion-preview-"+requestID, swap, "<span>"+html.EscapeString(text)+"</span>"); err != nil {
+					return
+				}
+				preview = state.previewText
 			}
-			if err := writeServerSentPartial(w, "#completion-tools-"+requestID, "innerHTML", content.String()); err != nil {
-				return
+			if first || state.toolRevision != toolRevision {
+				var content strings.Builder
+				if err := templates.ToolCalls(state.calls, state.running, state.errors).Render(r.Context(), &content); err != nil {
+					log.Printf("render tool-call stream: %v", err)
+					return
+				}
+				if err := writeServerSentPartial(w, "#completion-tools-"+requestID, "innerHTML", content.String()); err != nil {
+					return
+				}
+				first = false
+				toolRevision = state.toolRevision
 			}
 			flusher.Flush()
 

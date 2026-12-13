@@ -13,7 +13,6 @@ import (
 	"time"
 
 	kritui_db "seesharpsi/kritui/db"
-	"seesharpsi/kritui/llm"
 	"seesharpsi/kritui/templ"
 )
 
@@ -287,27 +286,8 @@ func listProviderModels(ctx context.Context, entry providerEntry, sessionID stri
 	if strings.TrimSpace(entry.Endpoint) == "" {
 		return nil, false
 	}
-	listContext, cancel := context.WithTimeout(ctx, providerListTimeout)
-	defer cancel()
-	client, err := llm.New(entry.APIKey, "models", entry.Endpoint, llm.ClientOptions{
-		SessionID:     sessionID,
-		ModelsTimeout: providerListTimeout,
-	})
-	if err == nil {
-		infos, listErr := client.ModelInfos(listContext)
-		if listErr == nil && len(infos) > 0 {
-			models := make([]string, 0, len(infos))
-			for _, info := range infos {
-				models = append(models, info.ID)
-				rememberContextWindow(entry, info.ID, info.ContextWindow)
-			}
-			return models, false
-		}
-		if listErr != nil {
-			log.Printf("list models for provider %q: %v", entry.Name, listErr)
-		}
-	} else {
-		log.Printf("configure provider %q model list: %v", entry.Name, err)
+	if models, _ := providerModels(ctx, entry, sessionID); len(models) > 0 {
+		return models, false
 	}
 	if modelsDevService != nil {
 		if models, ok := modelsDevService.Models(entry.Endpoint); ok && len(models) > 0 {

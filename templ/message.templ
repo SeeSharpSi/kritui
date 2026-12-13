@@ -24,6 +24,13 @@ func userAttachmentDataURL(attachment llm.UserAttachment) templ.SafeURL {
 	}
 }
 
+func previewURL(chat string,id int64,index int,attachment llm.UserAttachment) templ.SafeURL {
+	if chat!="" && id>0 && len(attachment.Data)==0 {
+		return templ.URL(MessageAttachmentURL(chat,id,index)+"?preview=1")
+	}
+	return userAttachmentDataURL(attachment)
+}
+
 func userAttachmentLabel(attachment llm.UserAttachment) string {
 	if attachment.Filename != "" {
 		return attachment.Filename
@@ -118,6 +125,14 @@ templ MessageModelMeta(chatID string, message llm.Message) {
 	if message.TotalTokens != nil {
 		@RollingNumberValue(strconv.Itoa(*message.TotalTokens), 0, messageUsageKey(chatID, message.ID, "tokens"))
 		{ " tokens" }
+		if message.InputTokens != nil && *message.InputTokens > 0 && message.CachedInputTokens != nil {
+			<span title={ fmt.Sprintf("%d cached of %d input tokens", *message.CachedInputTokens, *message.InputTokens) }>
+				{ fmt.Sprintf(" · %.1f%% cached", 100*float64(*message.CachedInputTokens)/float64(*message.InputTokens)) }
+			</span>
+		}
+		if message.CacheWriteTokens != nil && *message.CacheWriteTokens > 0 {
+			{ fmt.Sprintf(" · %d cache writes", *message.CacheWriteTokens) }
+		}
 	}
 	if message.TotalTokens != nil && message.Cost != nil {
 		{ " · " }
@@ -239,7 +254,15 @@ templ Messages(chatID string, messages ...llm.Message) {
 }
 
 templ MessagesWithCompaction(chatID string, compaction *kritui_db.ChatCompaction, messages ...llm.Message) {
-	@messageViews(chatID, compaction, messages)
+	{{
+		start:=len(messages)-100
+		for start>0 && messages[start].Role!="user" {start--}
+		if start<0 || chatID=="" || messages[start].ID<=0 {start=0}
+	}}
+	if start>0 || (len(messages)>0 && messages[0].HasEarlier) {
+		<button type="button" class="earlier-messages" hx-get={ "/chats/"+chatID+"/earlier?before="+strconv.FormatInt(messages[start].ID,10) } hx-swap="outerHTML" hx-disable="this">Load earlier messages</button>
+	}
+	@messageViews(chatID, compaction, messages[start:])
 }
 
 templ messageViews(chatID string, compaction *kritui_db.ChatCompaction, messages []llm.Message) {
@@ -309,7 +332,7 @@ templ UserMessage(chatID string, message llm.Message) {
 								<span class="message-attachment-pdf-name">{ userAttachmentLabel(attachment) }</span>
 							</div>
 						}
-					} else if src := userAttachmentDataURL(attachment); src != "" {
+					} else if src := previewURL(chatID,message.ID,index,attachment); src != "" {
 						<img
 							class="message-image"
 							src={ src }
@@ -596,6 +619,7 @@ templ pendingCompletion(chatID string, requestID string, model string, tools []s
 			hx-sse:close="close"
 			hx-config="sse.pauseOnBackground:false"
 		>
+			<div id={ "completion-preview-"+requestID } class="message-content plain-text" aria-live="off"></div>
 			<div
 				class="tool-call-list"
 				role="list"

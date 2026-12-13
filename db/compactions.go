@@ -75,7 +75,7 @@ func CreateChatCompaction(ctx context.Context, database *sql.DB, chatID, provide
 	}
 	var keepExists int
 	if err := tx.QueryRowContext(ctx, `
-		SELECT 1 FROM messages WHERE id = ? AND chat_id = ?
+		SELECT 1 FROM messages WHERE id = ? AND chat_id = ? AND undo_sequence IS NULL
 	`, keepMessageID, chatID).Scan(&keepExists); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ChatCompaction{}, fmt.Errorf("create chat compaction: kept message not found")
@@ -83,7 +83,7 @@ func CreateChatCompaction(ctx context.Context, database *sql.DB, chatID, provide
 		return ChatCompaction{}, fmt.Errorf("check compaction kept message: %w", err)
 	}
 	var lastMessageID int64
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM messages WHERE chat_id = ?`, chatID).Scan(&lastMessageID); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM messages WHERE chat_id = ? AND undo_sequence IS NULL`, chatID).Scan(&lastMessageID); err != nil {
 		return ChatCompaction{}, fmt.Errorf("find compaction last message: %w", err)
 	}
 	providerValue, err := chatProviderValue(ctx, tx, userID, providerID)
@@ -154,13 +154,16 @@ func GetLatestChatCompaction(ctx context.Context, database *sql.DB, chatID int64
 	var cost sql.NullFloat64
 	err = database.QueryRowContext(ctx, `
 		SELECT compactions.id, compactions.chat_id, compactions.provider_id,
-			compactions.model, compactions.keep_message_id, compactions.last_message_id, compactions.summary,
+			compactions.model, compactions.keep_message_id,
+			COALESCE(compactions.last_message_id, (SELECT MAX(id) FROM messages
+				WHERE chat_id = compactions.chat_id AND undo_sequence IS NULL)), compactions.summary,
 			compactions.input_tokens, compactions.output_tokens, compactions.cost, compactions.cost_estimated
 		FROM chat_compactions AS compactions
 		JOIN chats ON chats.id = compactions.chat_id
+		JOIN messages kept ON kept.id = compactions.keep_message_id
+			AND kept.chat_id = compactions.chat_id AND kept.undo_sequence IS NULL
 		WHERE compactions.chat_id = ?
 			AND chats.user_id = ?
-			AND compactions.keep_message_id IS NOT NULL
 		ORDER BY compactions.id DESC
 		LIMIT 1
 	`, chatID, userID).Scan(

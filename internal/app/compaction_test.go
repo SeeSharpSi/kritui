@@ -503,6 +503,20 @@ func TestPrecomputedCompactionIsUsedInsteadOfSecondSummary(t *testing.T) {
 	}
 }
 
+func TestCompactionLeadAndMeasuredUsage(t *testing.T) {
+	start, latest := 20000, 150000
+	history := []llm.Message{{ID: 1, Role: "assistant", Model: "m", InputTokens: &start}, {ID: 2, Role: "assistant", Model: "m", InputTokens: &latest}}
+	if got := precomputeStart(history, 0, 170000, "m"); got != 110000 {
+		t.Fatalf("lead moved to %d", got)
+	}
+	if got := precomputeStart(history, 1, 170000, "m"); got != 160000 {
+		t.Fatalf("old cycle included: %d", got)
+	}
+	if promptTotal(latest, 2000, 5000) != 152000 || promptTotal(0, 2000, 5000) != 7000 {
+		t.Fatal("incorrect prompt overhead")
+	}
+}
+
 func TestChooseKeepStartHandlesOneLongToolTurn(t *testing.T) {
 	database := openTestDatabase(t)
 	if _, err := database.Exec(`

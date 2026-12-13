@@ -399,6 +399,56 @@ func GetMessages(ctx context.Context, db *sql.DB, chatID int64) ([]llm.Message, 
 	return snapshot.Messages, nil
 }
 
+// DisplayMessages skips provider-only payloads, attachment bytes and hashing.
+// These messages must never be used for completion or conflict detection.
+func DisplayMessages(ctx context.Context, db *sql.DB, chatID int64) ([]llm.Message, error) {
+	return DisplayMessagesBefore(ctx, db, chatID, 0)
+}
+
+// DisplayMessagesBefore starts on a user boundary so a tool batch stays
+// together. A cursor must be an active user message in this account's chat.
+func DisplayMessagesBefore(ctx context.Context, db *sql.DB, chatID, beforeID int64) ([]llm.Message, error) {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	access, err := chatAccessFor(ctx, tx, chatID)
+	if err != nil {
+		return nil, err
+	}
+	if access != chatOwned {
+		return nil, ErrChatNotFound
+	}
+	before := int64(math.MaxInt64)
+	if beforeID > 0 {
+		err = tx.QueryRowContext(ctx, `SELECT position FROM messages WHERE id=? AND chat_id=? AND role='user' AND undo_sequence IS NULL`, beforeID, chatID).Scan(&before)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var start int
+	var earlier bool
+	err = tx.QueryRowContext(ctx, `WITH boundary AS (
+		SELECT COALESCE(MAX(position),0) AS first FROM messages
+		WHERE chat_id=? AND undo_sequence IS NULL AND role='user' AND position<=(
+			SELECT position FROM messages WHERE chat_id=? AND undo_sequence IS NULL AND position<?
+			ORDER BY position DESC LIMIT 1 OFFSET 99))
+		SELECT first, EXISTS(SELECT 1 FROM messages WHERE chat_id=? AND undo_sequence IS NULL AND position<first)
+		FROM boundary`, chatID, chatID, before, chatID).Scan(&start, &earlier)
+	if err != nil {
+		return nil, err
+	}
+	s, err := readRange(ctx, tx, MessageSnapshot{chatID: chatID, version: messageVersion{lastPosition: start - 1}}, nil, before)
+	if err != nil {
+		return nil, err
+	}
+	if len(s.Messages) > 0 {
+		s.Messages[0].HasEarlier = earlier
+	}
+	return s.Messages, tx.Commit()
+}
+
 // GetMessageSnapshot returns messages and an optimistic storage version.
 func GetMessageSnapshot(ctx context.Context, db *sql.DB, chatID int64) (MessageSnapshot, error) {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -417,6 +467,10 @@ func GetMessageSnapshot(ctx context.Context, db *sql.DB, chatID int64) (MessageS
 }
 
 func getMessageSnapshot(ctx context.Context, db messageQueryer, chatID int64) (MessageSnapshot, error) {
+	return readSnapshot(ctx, db, chatID, sha256.New())
+}
+
+func readSnapshot(ctx context.Context, db messageQueryer, chatID int64, digest hash.Hash) (MessageSnapshot, error) {
 	access, err := chatAccessFor(ctx, db, chatID)
 	if err != nil {
 		return MessageSnapshot{}, fmt.Errorf("get messages: %w", err)
@@ -427,15 +481,26 @@ func getMessageSnapshot(ctx context.Context, db messageQueryer, chatID int64) (M
 	if access == chatMissing {
 		return MessageSnapshot{chatID: chatID, version: messageVersion{lastPosition: -1}}, nil
 	}
+	return extendSnapshot(ctx, db, MessageSnapshot{chatID: chatID, version: messageVersion{lastPosition: -1}}, digest)
+}
+
+// extendSnapshot reads only the new suffix inside the same transaction that
+// validated the prefix. The digest is never reused across transactions.
+func extendSnapshot(ctx context.Context, db messageQueryer, snapshot MessageSnapshot, digest hash.Hash) (MessageSnapshot, error) {
+	return readRange(ctx, db, snapshot, digest, math.MaxInt64)
+}
+
+func readRange(ctx context.Context, db messageQueryer, snapshot MessageSnapshot, digest hash.Hash, before int64) (MessageSnapshot, error) {
+	chatID, after := snapshot.chatID, snapshot.version.lastPosition
 
 	rows, err := db.QueryContext(ctx, `
 		SELECT id, position, role, content, model, total_tokens, cost,
 			input_tokens, output_tokens, cached_input_tokens, cache_write_tokens,
 			reasoning_tokens, cost_estimated, duration_ms, tool_call_id
 		FROM messages
-		WHERE chat_id = ? AND undo_sequence IS NULL
+		WHERE chat_id = ? AND undo_sequence IS NULL AND position > ? AND position < ?
 		ORDER BY position, id
-	`, chatID)
+	`, chatID, after, before)
 	if err != nil {
 		return MessageSnapshot{}, fmt.Errorf("get messages: %w", err)
 	}
@@ -458,24 +523,25 @@ func getMessageSnapshot(ctx context.Context, db messageQueryer, chatID int64) (M
 		return MessageSnapshot{}, fmt.Errorf("iterate messages: %w", err)
 	}
 
-	if err := loadMessageToolCalls(ctx, db, chatID, storedMessages, indexes); err != nil {
+	if err := loadMessageToolCalls(ctx, db, chatID, storedMessages, indexes, after, before); err != nil {
 		return MessageSnapshot{}, err
 	}
-	if err := loadMessagePromptAppends(ctx, db, chatID, storedMessages, indexes); err != nil {
+	if err := loadMessagePromptAppends(ctx, db, chatID, storedMessages, indexes, after, before); err != nil {
 		return MessageSnapshot{}, err
 	}
-	if err := loadMessageAttachments(ctx, db, chatID, storedMessages, indexes); err != nil {
+	if err := loadMessageAttachments(ctx, db, chatID, storedMessages, indexes, after, before, digest == nil); err != nil {
 		return MessageSnapshot{}, err
 	}
-	if err := loadMessageProviderOutputs(ctx, db, chatID, storedMessages, indexes); err != nil {
+	if digest == nil {
+		for _, stored := range storedMessages {
+			snapshot.Messages = append(snapshot.Messages, stored.message)
+		}
+		return snapshot, nil
+	}
+	if err := loadMessageProviderOutputs(ctx, db, chatID, storedMessages, indexes, after); err != nil {
 		return MessageSnapshot{}, err
 	}
 
-	snapshot := MessageSnapshot{
-		chatID:  chatID,
-		version: messageVersion{lastPosition: -1},
-	}
-	digest := sha256.New()
 	for _, stored := range storedMessages {
 		snapshot.Messages = append(snapshot.Messages, stored.message)
 		snapshot.version.count++
@@ -538,13 +604,14 @@ func GetMessageAttachment(ctx context.Context, database *sql.DB, chatID, message
 
 // loadMessageAttachments restores ordered image and PDF attachments from the
 // shared message_user_images table. PDFs carry zero dimensions.
-func loadMessageAttachments(ctx context.Context, db messageQueryer, chatID int64, messages []storedMessage, indexes map[int64]int) error {
+func loadMessageAttachments(ctx context.Context, db messageQueryer, chatID int64, messages []storedMessage, indexes map[int64]int, after int, before int64, display bool) error {
 	rows, err := db.QueryContext(ctx, `
-		SELECT attachments.message_id, attachments.position, attachments.filename, attachments.media_type, attachments.width, attachments.height, attachments.data
+		SELECT attachments.message_id, attachments.position, attachments.filename, attachments.media_type, attachments.width, attachments.height,
+			CASE WHEN ? THEN NULL ELSE attachments.data END
 		FROM message_user_images AS attachments JOIN messages ON messages.id = attachments.message_id
-		WHERE messages.chat_id = ? AND messages.undo_sequence IS NULL
+		WHERE messages.chat_id = ? AND messages.undo_sequence IS NULL AND messages.position > ? AND messages.position < ?
 		ORDER BY messages.position, messages.id, attachments.position
-	`, chatID)
+	`, display, chatID, after, before)
 	if err != nil {
 		return fmt.Errorf("get message attachments: %w", err)
 	}
@@ -565,9 +632,11 @@ func loadMessageAttachments(ctx context.Context, db messageQueryer, chatID int64
 		if err != nil {
 			return fmt.Errorf("decrypt attachment filename for message %d: %w", id, err)
 		}
-		attachment.Data, err = DecryptStorageBytes(ctx, storageScopeAttachmentData, rowID, attachment.Data)
-		if err != nil {
-			return fmt.Errorf("decrypt attachment data for message %d: %w", id, err)
+		if !display {
+			attachment.Data, err = DecryptStorageBytes(ctx, storageScopeAttachmentData, rowID, attachment.Data)
+			if err != nil {
+				return fmt.Errorf("decrypt attachment data for message %d: %w", id, err)
+			}
 		}
 		attachment.Width, attachment.Height = width, height
 		attachment.Data = append([]byte(nil), attachment.Data...)
@@ -649,14 +718,14 @@ func scanStoredMessage(ctx context.Context, row rowScanner) (storedMessage, erro
 	return stored, nil
 }
 
-func loadMessageToolCalls(ctx context.Context, db messageQueryer, chatID int64, messages []storedMessage, indexes map[int64]int) error {
+func loadMessageToolCalls(ctx context.Context, db messageQueryer, chatID int64, messages []storedMessage, indexes map[int64]int, after int, before int64) error {
 	rows, err := db.QueryContext(ctx, `
 		SELECT calls.message_id, calls.position, calls.call_id, calls.call_type, calls.function_name, calls.arguments, calls.result_elided
 		FROM message_tool_calls AS calls
 		JOIN messages ON messages.id = calls.message_id
-		WHERE messages.chat_id = ? AND messages.undo_sequence IS NULL
+		WHERE messages.chat_id = ? AND messages.undo_sequence IS NULL AND messages.position > ? AND messages.position < ?
 		ORDER BY messages.position, messages.id, calls.position
-	`, chatID)
+	`, chatID, after, before)
 	if err != nil {
 		return fmt.Errorf("get message tool calls: %w", err)
 	}
@@ -730,14 +799,14 @@ func GetMessagePromptAppendTexts(ctx context.Context, db messageQueryer, chatID,
 	return texts, nil
 }
 
-func loadMessagePromptAppends(ctx context.Context, db messageQueryer, chatID int64, messages []storedMessage, indexes map[int64]int) error {
+func loadMessagePromptAppends(ctx context.Context, db messageQueryer, chatID int64, messages []storedMessage, indexes map[int64]int, after int, before int64) error {
 	rows, err := db.QueryContext(ctx, `
 		SELECT appends.message_id, appends.position, appends.text
 		FROM message_prompt_appends AS appends
 		JOIN messages ON messages.id = appends.message_id
-		WHERE messages.chat_id = ? AND messages.undo_sequence IS NULL
+		WHERE messages.chat_id = ? AND messages.undo_sequence IS NULL AND messages.position > ? AND messages.position < ?
 		ORDER BY messages.position, messages.id, appends.position
-	`, chatID)
+	`, chatID, after, before)
 	if err != nil {
 		return fmt.Errorf("get message prompt appends: %w", err)
 	}
@@ -766,14 +835,14 @@ func loadMessagePromptAppends(ctx context.Context, db messageQueryer, chatID int
 	return nil
 }
 
-func loadMessageProviderOutputs(ctx context.Context, db messageQueryer, chatID int64, messages []storedMessage, indexes map[int64]int) error {
+func loadMessageProviderOutputs(ctx context.Context, db messageQueryer, chatID int64, messages []storedMessage, indexes map[int64]int, after int) error {
 	rows, err := db.QueryContext(ctx, `
 		SELECT outputs.message_id, outputs.position, outputs.payload
 		FROM message_provider_outputs AS outputs
 		JOIN messages ON messages.id = outputs.message_id
-		WHERE messages.chat_id = ? AND messages.undo_sequence IS NULL
+		WHERE messages.chat_id = ? AND messages.undo_sequence IS NULL AND messages.position > ?
 		ORDER BY messages.position, messages.id, outputs.position
-	`, chatID)
+	`, chatID, after)
 	if err != nil {
 		return fmt.Errorf("get message provider outputs: %w", err)
 	}

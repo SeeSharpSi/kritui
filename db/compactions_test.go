@@ -5,6 +5,57 @@ import (
 	"testing"
 )
 
+func TestChatCompactionUndoBranch(t *testing.T) {
+	db := openMessagesTestDatabase(t, "")
+	ctx := t.Context()
+	if _, err := db.Exec(`PRAGMA foreign_keys=ON;
+		INSERT INTO chats (id) VALUES (1);
+		INSERT INTO messages (id,chat_id,position,role,content) VALUES
+		(1,1,0,'user','one'),(2,1,1,'assistant','answer'),
+		(3,1,2,'user','two'),(4,1,3,'user','undo me')`); err != nil {
+		t.Fatal(err)
+	}
+	create := func(id int64) (ChatCompaction, error) {
+		return CreateChatCompaction(ctx, db, 1, 0, "", "summary", id, ChatCompactionUsage{})
+	}
+	if _, err := create(4); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UndoLatestTurn(ctx, db, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := GetLatestChatCompaction(ctx, db, 1); err != nil || ok {
+		t.Fatalf("hidden checkpoint: %v %v", ok, err)
+	}
+	if _, err := RedoLatestTurn(ctx, db, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := GetLatestChatCompaction(ctx, db, 1); err != nil || !ok {
+		t.Fatalf("restored checkpoint: %v %v", ok, err)
+	}
+	if _, err := UndoLatestTurn(ctx, db, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := create(4); err == nil {
+		t.Fatal("accepted hidden boundary")
+	}
+	c, err := create(3)
+	if err != nil || c.LastMessageID != 3 {
+		t.Fatalf("active boundary: %+v %v", c, err)
+	}
+	// Simulate a checkpoint written by an older version.
+	if _, err := db.Exec(`UPDATE chat_compactions SET last_message_id=4 WHERE id=?`, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := DiscardUndoneMessages(ctx, db, 1); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := GetLatestChatCompaction(ctx, db, 1)
+	if err != nil || !ok || got.ID != c.ID || got.LastMessageID != 3 {
+		t.Fatalf("branched checkpoint: %+v %v", got, err)
+	}
+}
+
 func TestChatCompactionRoundTripAndDefaultAutoSetting(t *testing.T) {
 	database := openMessagesTestDatabase(t, "")
 	if _, err := database.Exec(`INSERT INTO chats (id) VALUES (1)`); err != nil {

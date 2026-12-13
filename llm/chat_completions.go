@@ -67,15 +67,23 @@ func (c *Client) completeChat(ctx context.Context, endpoint endpointCandidate, m
 	}
 
 	payload := struct {
+		Stream          bool             `json:"stream,omitempty"`
+		StreamOptions   map[string]bool  `json:"stream_options,omitempty"`
+		CacheKey        string           `json:"prompt_cache_key,omitempty"`
 		ReasoningEffort string           `json:"reasoning_effort,omitempty"`
 		Model           string           `json:"model"`
 		Messages        []any            `json:"messages"`
 		Tools           []completionTool `json:"tools,omitempty"`
 	}{
 		Model:           c.model,
+		Stream:          c.streamText != nil,
+		CacheKey:        c.cacheKey,
 		ReasoningEffort: c.reasoningEffort,
 		Messages:        requestMessages,
 		Tools:           requestTools,
+	}
+	if payload.Stream {
+		payload.StreamOptions = map[string]bool{"include_usage": true}
 	}
 	var response struct {
 		Model   string `json:"model"`

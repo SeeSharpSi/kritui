@@ -15,15 +15,16 @@ import (
 const messagesMaxTokens = 8192
 
 type messagesContentBlock struct {
-	Type      string                    `json:"type"`
-	Text      string                    `json:"text,omitempty"`
-	Title     string                    `json:"title,omitempty"`
-	ID        string                    `json:"id,omitempty"`
-	Name      string                    `json:"name,omitempty"`
-	Input     json.RawMessage           `json:"input,omitempty"`
-	ToolUseID string                    `json:"tool_use_id,omitempty"`
-	Content   string                    `json:"content,omitempty"`
-	Source    *messagesAttachmentSource `json:"source,omitempty"`
+	CacheControl *cacheControl             `json:"cache_control,omitempty"`
+	Type         string                    `json:"type"`
+	Text         string                    `json:"text,omitempty"`
+	Title        string                    `json:"title,omitempty"`
+	ID           string                    `json:"id,omitempty"`
+	Name         string                    `json:"name,omitempty"`
+	Input        json.RawMessage           `json:"input,omitempty"`
+	ToolUseID    string                    `json:"tool_use_id,omitempty"`
+	Content      string                    `json:"content,omitempty"`
+	Source       *messagesAttachmentSource `json:"source,omitempty"`
 }
 type messagesAttachmentSource struct {
 	Type      string `json:"type"`
@@ -37,9 +38,14 @@ type messagesMessage struct {
 }
 
 type messagesTool struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	InputSchema json.RawMessage `json:"input_schema"`
+	CacheControl *cacheControl   `json:"cache_control,omitempty"`
+	Name         string          `json:"name"`
+	Description  string          `json:"description"`
+	InputSchema  json.RawMessage `json:"input_schema"`
+}
+
+type cacheControl struct {
+	Type string `json:"type"`
 }
 
 func (c *Client) completeMessages(ctx context.Context, endpoint endpointCandidate, messages []Message, definitions []tools.Definition) (Message, error) {
@@ -56,18 +62,41 @@ func (c *Client) completeMessages(ctx context.Context, endpoint endpointCandidat
 		}
 	}
 
+	var systemBlocks any
+	if system != "" {
+		systemBlocks = system
+	}
+	if c.cacheMessages {
+		marker := &cacheControl{Type: "ephemeral"}
+		if len(requestTools) > 0 {
+			requestTools[len(requestTools)-1].CacheControl = marker
+		}
+		if system != "" {
+			systemBlocks = []messagesContentBlock{{Type: "text", Text: system, CacheControl: marker}}
+		}
+		// Two rolling boundaries leave room for tools and instructions.
+		for i, n := len(requestMessages)-1, 0; i >= 0 && n < 2; i-- {
+			blocks := requestMessages[i].Content
+			if len(blocks) > 0 && requestMessages[i].Role == "user" {
+				blocks[len(blocks)-1].CacheControl = marker
+				n++
+			}
+		}
+	}
 	payload := struct {
+		Stream       bool                   `json:"stream,omitempty"`
 		OutputConfig *reasoningEffortConfig `json:"output_config,omitempty"`
 		Model        string                 `json:"model"`
 		MaxTokens    int                    `json:"max_tokens"`
-		System       string                 `json:"system,omitempty"`
+		System       any                    `json:"system,omitempty"`
 		Messages     []messagesMessage      `json:"messages"`
 		Tools        []messagesTool         `json:"tools,omitempty"`
 	}{
 		Model:        c.model,
+		Stream:       c.streamText != nil,
 		OutputConfig: c.reasoningConfig(),
 		MaxTokens:    messagesMaxTokens,
-		System:       system,
+		System:       systemBlocks,
 		Messages:     requestMessages,
 		Tools:        requestTools,
 	}

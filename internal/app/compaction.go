@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -59,6 +60,7 @@ Use these headings, omitting a section only when it does not apply:
 Keep bullets short. Preserve exact paths, symbols, commands, errors, URLs, and identifiers. Carry forward unresolved user requests verbatim. Record whether changes are uncommitted, committed, pushed, under review, or merged. Do not mention the summary process or that context was compacted.`
 
 type precomputedCompaction struct {
+	identity, prefix [32]byte
 	summary          string
 	firstMessageID   int64
 	keepMessageID    int64
@@ -74,10 +76,57 @@ type compactionCacheKey struct {
 }
 
 var (
-	precomputedMu         sync.Mutex
-	precomputedByChat     = make(map[compactionCacheKey]precomputedCompaction)
-	precomputedGeneration = make(map[compactionCacheKey]uint64)
+	precomputedMu     sync.Mutex
+	precomputedByChat = make(map[compactionCacheKey]precomputedCompaction)
+	compactionJobs    = make(map[compactionCacheKey]*compactionJob)
+	compactionSlots   = make(chan struct{}, 3)
 )
+
+type compactionJob struct {
+	cancel   context.CancelFunc
+	done     chan struct{}
+	identity [32]byte
+	retry    time.Time
+}
+
+func compactionIdentity(ctx context.Context, provider providerEntry, model string, settings kritui_db.CompactionConfig) [32]byte {
+	return sha256.Sum256([]byte(fmt.Sprintf("%x:%q:%#v", catalogKey(ctx, provider), model, settings)))
+}
+
+func prefixDigest(messages []llm.Message, keep int64) [32]byte {
+	h := sha256.New()
+	for _, m := range messages {
+		if m.ID == keep {
+			break
+		}
+		fmt.Fprintf(h, "%d:%q:%q:%q:%q;", m.ID, m.Role, m.Content, m.ToolCallID, m.PromptAppendTexts)
+		for _, call := range m.ToolCalls {
+			fmt.Fprintf(h, "%q:%q:%q;", call.ID, call.Function.Name, call.Function.Arguments)
+		}
+	}
+	var digest [32]byte
+	copy(digest[:], h.Sum(nil))
+	return digest
+}
+
+func promptTotal(measured, estimated, overhead int) int {
+	// Reported usage already includes the system prompt and tool schemas.
+	if measured == 0 {
+		return estimated + overhead
+	}
+	return measured + estimated
+}
+
+func precomputeStart(messages []llm.Message, lastID int64, threshold int, model string) int {
+	start := 0
+	for _, m := range messages {
+		if m.ID > lastID && m.Role == "assistant" && m.InputTokens != nil && m.Model == model {
+			start = *m.InputTokens
+			break
+		}
+	}
+	return threshold - min(compactionPrecomputeLead, max(0, threshold-start)/2)
+}
 
 type compactionOutcome struct {
 	messages      []llm.Message
@@ -156,7 +205,7 @@ func maybeCompactChat(ctx context.Context, database *sql.DB, chatID int64, provi
 			return outcome, nil
 		}
 		measured, estimated := estimatePromptUsage(outcome.messages, compaction.LastMessageID, model)
-		outcome.estimatedSize = measured + estimated + overheadTokens
+		outcome.estimatedSize = promptTotal(measured, estimated, overheadTokens)
 		if outcome.estimatedSize < compactionThreshold(window, settings.BufferPercent) {
 			return outcome, nil
 		}
@@ -173,16 +222,16 @@ func maybeCompactChat(ctx context.Context, database *sql.DB, chatID int64, provi
 		summaryModel = model
 	}
 	summaryProvider := provider
-	if held, ok := takePrecomputed(database, chatID, messages, compaction, settings); ok {
+	if held, ok := takePrecomputed(ctx, database, chatID, messages, compaction, settings, compactionIdentity(ctx, provider, model, settings)); ok {
 		created, createErr := kritui_db.CreateChatCompaction(ctx, database, chatID, summaryProvider.ID, summaryModel, held.summary, held.keepMessageID, held.usage)
 		if createErr == nil {
 			outcome.compaction = created
-			outcome.summarized = 0
-			outcome.kept = len(messages)
 			outcome.previous = held.baseCompactionID > 0
 			outcome.created = true
-			outcome.estimatedSize = estimateTextTokens(held.summary) + estimateMessagesTokens(messages)
 			outcome.messages, _ = compactedHistory(messages, created)
+			outcome.kept = len(outcome.messages) - 1
+			outcome.summarized = len(messages) - outcome.kept
+			outcome.estimatedSize = estimateMessagesTokens(outcome.messages) + overheadTokens
 			return outcome, nil
 		}
 		log.Printf("use precomputed compaction for chat %d: %v", chatID, createErr)
@@ -238,21 +287,6 @@ func compactionReserve(window, bufferPercent int) int {
 	return reserve
 }
 
-type contextWindowCacheEntry struct {
-	window  int
-	expires time.Time
-}
-
-var contextWindowCache sync.Map
-
-func rememberContextWindow(provider providerEntry, model string, window int) {
-	if window <= 0 || strings.TrimSpace(model) == "" {
-		return
-	}
-	key := fmt.Sprintf("%d\x00%s\x00%s", provider.ID, provider.Endpoint, model)
-	contextWindowCache.Store(key, contextWindowCacheEntry{window: window, expires: time.Now().Add(10 * time.Minute)})
-}
-
 // modelContextWindow resolves a cached provider-reported context window, then
 // falls back to models.dev. Unknown windows disable automatic compaction; a
 // provider rejection still remains a hard error.
@@ -261,11 +295,15 @@ func modelContextWindow(ctx context.Context, provider providerEntry, model strin
 	if model == "" {
 		return 0
 	}
-	key := fmt.Sprintf("%d\x00%s\x00%s", provider.ID, provider.Endpoint, model)
-	if cached, ok := contextWindowCache.Load(key); ok {
-		entry := cached.(contextWindowCacheEntry)
-		if time.Now().Before(entry.expires) {
-			return entry.window
+	key := catalogKey(ctx, provider)
+	catalogs.Lock()
+	entry := catalogs.items[key]
+	known := entry != nil && time.Now().Before(entry.expires)
+	catalogs.Unlock()
+	if known {
+		_, infos := providerModels(ctx, provider, "")
+		if window := infos[model].ContextWindow; window > 0 {
+			return window
 		}
 	}
 	window := 0
@@ -280,18 +318,9 @@ func modelContextWindow(ctx context.Context, provider providerEntry, model strin
 		// A long-lived PWA may not have reloaded the model catalog since the
 		// server restarted. Stored providers expose context metadata through
 		// /models, so discover it before disabling automatic compaction.
-		_, _ = listProviderModels(ctx, provider, "")
-		if cached, ok := contextWindowCache.Load(key); ok {
-			if entry := cached.(contextWindowCacheEntry); time.Now().Before(entry.expires) {
-				window = entry.window
-			}
-		}
+		_, infos := providerModels(ctx, provider, "")
+		window = infos[model].ContextWindow
 	}
-	ttl := 10 * time.Minute
-	if window <= 0 {
-		ttl = time.Minute
-	}
-	contextWindowCache.Store(key, contextWindowCacheEntry{window: window, expires: time.Now().Add(ttl)})
 	return window
 }
 
@@ -886,19 +915,33 @@ func latestCompactionForDisplay(ctx context.Context, database *sql.DB, chatID in
 	return &compaction
 }
 
-func takePrecomputed(database *sql.DB, chatID int64, messages []llm.Message, current kritui_db.ChatCompaction, settings kritui_db.CompactionConfig) (precomputedCompaction, bool) {
+func takePrecomputed(ctx context.Context, database *sql.DB, chatID int64, messages []llm.Message, current kritui_db.ChatCompaction, settings kritui_db.CompactionConfig, identity [32]byte) (precomputedCompaction, bool) {
 	key := compactionCacheKey{database: database, chatID: chatID}
 	precomputedMu.Lock()
-	defer precomputedMu.Unlock()
+	if job := compactionJobs[key]; job != nil && job.identity == identity {
+		precomputedMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return precomputedCompaction{}, false
+		case <-job.done:
+		case <-time.After(500 * time.Millisecond):
+		}
+		precomputedMu.Lock()
+	}
+	if job := compactionJobs[key]; job != nil {
+		job.cancel()
+		delete(compactionJobs, key)
+	}
 	held, ok := precomputedByChat[key]
+	delete(precomputedByChat, key)
+	precomputedMu.Unlock()
 	if !ok {
 		return precomputedCompaction{}, false
 	}
-	delete(precomputedByChat, key)
 	if time.Since(held.created) > compactionPrecomputeTTL || len(messages) == 0 || messages[0].ID != held.firstMessageID {
 		return precomputedCompaction{}, false
 	}
-	if held.baseCompactionID != current.ID {
+	if held.baseCompactionID != current.ID || held.identity != identity || held.prefix != prefixDigest(messages, held.keepMessageID) {
 		return precomputedCompaction{}, false
 	}
 	keepIndex := -1
@@ -925,7 +968,10 @@ func invalidatePrecomputed(database *sql.DB, chatID int64) {
 	key := compactionCacheKey{database: database, chatID: chatID}
 	precomputedMu.Lock()
 	delete(precomputedByChat, key)
-	precomputedGeneration[key]++
+	if job := compactionJobs[key]; job != nil {
+		job.cancel()
+		delete(compactionJobs, key)
+	}
 	precomputedMu.Unlock()
 }
 
@@ -954,13 +1000,9 @@ func precomputeCompaction(ctx context.Context, database *sql.DB, chatID int64, p
 		}
 	}
 	measured, estimated := estimatePromptUsage(outbound, compaction.LastMessageID, model)
-	total := measured + estimated + overhead
+	total := promptTotal(measured, estimated, overhead)
 	threshold := compactionThreshold(window, settings.BufferPercent)
-	lead := compactionPrecomputeLead
-	if half := (threshold - measured) / 2; half > 0 && half < lead {
-		lead = half
-	}
-	if total < threshold-lead {
+	if total < precomputeStart(outbound, compaction.LastMessageID, threshold, model) {
 		return
 	}
 	if total >= threshold {
@@ -969,10 +1011,11 @@ func precomputeCompaction(ctx context.Context, database *sql.DB, chatID int64, p
 	firstID := messages[0].ID
 	lastID := messages[len(messages)-1].ID
 	key := compactionCacheKey{database: database, chatID: chatID}
+	identity := compactionIdentity(ctx, provider, model, settings)
 	precomputedMu.Lock()
 	existing, ok := precomputedByChat[key]
 	precomputedMu.Unlock()
-	if ok && existing.firstMessageID == firstID && existing.baseCompactionID == compaction.ID {
+	if ok && existing.identity == identity && time.Since(existing.created) < compactionPrecomputeTTL && existing.firstMessageID == firstID && existing.baseCompactionID == compaction.ID && existing.prefix == prefixDigest(messages, existing.keepMessageID) {
 		keepIndex := -1
 		for index := range messages {
 			if messages[index].ID == existing.keepMessageID {
@@ -989,22 +1032,62 @@ func precomputeCompaction(ctx context.Context, database *sql.DB, chatID int64, p
 		summaryModel = model
 	}
 	precomputedMu.Lock()
-	generation := precomputedGeneration[key]
-	precomputedMu.Unlock()
-	summary, keepID, _, _, _, _, usage, err := summarizeConversation(ctx, provider, model, summaryModel, messages, compaction, found, overhead, settings)
-	if err != nil {
-		return
+	if old := compactionJobs[key]; old != nil {
+		if old.identity == identity && (old.retry.IsZero() || time.Now().Before(old.retry)) {
+			precomputedMu.Unlock()
+			return
+		}
+		old.cancel()
 	}
-	precomputedMu.Lock()
-	if precomputedGeneration[key] != generation {
+	select {
+	case compactionSlots <- struct{}{}:
+	default:
 		precomputedMu.Unlock()
 		return
 	}
-	precomputedByChat[key] = precomputedCompaction{
-		summary: summary, firstMessageID: firstID, keepMessageID: keepID,
-		lastMessageID: lastID, baseCompactionID: compaction.ID, usage: usage, created: time.Now(),
-	}
+	defer func() { <-compactionSlots }()
+	ctx, cancel := context.WithTimeout(ctx, compactionSummaryTimeout)
+	defer cancel()
+	job := &compactionJob{identity: identity, cancel: cancel, done: make(chan struct{})}
+	compactionJobs[key] = job
+	delete(precomputedByChat, key)
 	precomputedMu.Unlock()
+	summary, keepID, _, _, _, _, usage, err := summarizeConversation(ctx, provider, model, summaryModel, messages, compaction, found, overhead, settings)
+	var prefix [32]byte
+	if err == nil {
+		prefix = prefixDigest(messages, keepID)
+	}
+	precomputedMu.Lock()
+	defer precomputedMu.Unlock()
+	defer close(job.done)
+	if compactionJobs[key] != job {
+		return
+	}
+	if err != nil || ctx.Err() != nil {
+		job.retry = time.Now().Add(30 * time.Second)
+		time.AfterFunc(30*time.Second, func() {
+			precomputedMu.Lock()
+			defer precomputedMu.Unlock()
+			if compactionJobs[key] == job {
+				delete(compactionJobs, key)
+			}
+		})
+		return
+	}
+	delete(compactionJobs, key)
+	created := time.Now()
+	precomputedByChat[key] = precomputedCompaction{
+		identity: identity, prefix: prefix,
+		summary: summary, firstMessageID: firstID, keepMessageID: keepID,
+		lastMessageID: lastID, baseCompactionID: compaction.ID, usage: usage, created: created,
+	}
+	time.AfterFunc(compactionPrecomputeTTL, func() {
+		precomputedMu.Lock()
+		defer precomputedMu.Unlock()
+		if precomputedByChat[key].created == created {
+			delete(precomputedByChat, key)
+		}
+	})
 }
 
 // logCompaction records a successful automatic compaction for diagnostics.

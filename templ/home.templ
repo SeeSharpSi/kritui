@@ -73,6 +73,7 @@ type HomeData struct {
 templ Home(data HomeData) {
 	@Layout("Kritui", data.Theme) {
 		<main class="app-main">
+			<span id="initial-completion-time" data-enabled={ strconv.FormatBool(data.ShowCompletionTime) } hidden></span>
 			<div class="shell-scroll">
 				<div class="shell-viewport">
 					<section class="chat" data-chat-title={ data.ChatTitle }>
@@ -87,45 +88,10 @@ templ Home(data HomeData) {
 								}
 							}
 							<div id="page-panel">
-								@SettingsPage(SettingsPanelData{
-									ChatID:                   data.ChatID,
-									Models:                   data.Models,
-									ModelListFallback:        data.ModelListFallback,
-									ModelDetails:             data.ModelDetails,
-									ModelNames:               data.ModelNames,
-									ModelProviders:           data.ModelProviders,
-									SelectedModel:            data.DefaultModel,
-									SelectedModelValue:       data.DefaultModelValue,
-									SelectedProviderID:       data.DefaultProviderID,
-									TitleGenerationModelValue: data.TitleGenerationModelValue,
-									TitleGenerationProviderID: data.TitleGenerationProviderID,
-									Providers:                data.Providers,
-									SummaryProviderID:        data.SummaryProviderID,
-									ReasoningEffort:          data.DefaultReasoningEffort,
-									TitleReasoningEffort:     data.TitleReasoningEffort,
-									MaxToolRounds:            data.MaxToolRounds,
-									TitleGenerationEnabled:   data.TitleGenerationEnabled,
-									TitleGenerationModel:     data.TitleGenerationModel,
-									CompactionAuto:           data.CompactionAuto,
-									CompactionKeepTokens:     data.CompactionKeepTokens,
-									CompactionBufferPercent:  data.CompactionBufferPercent,
-									CompactionModel:          data.CompactionModel,
-									ShowCompletionTime:       data.ShowCompletionTime,
-									SystemPrompt:             data.SystemPrompt,
-									CompactionPrompt:         data.CompactionPrompt,
-									ToolResultElision:        data.ToolResultElision,
-									ToolNames:                data.Tools,
-									DefaultTools:             data.DefaultTools,
-									ToolPrompts:              data.ToolPrompts,
-									MCPServers:               data.MCPServers,
-									GitHosts:                 data.GitHosts,
-									PromptAppends:            data.PromptAppends,
-									NtfySettings:             data.NtfySettings,
-									LLMSettings:              data.LLMSettings,
-									LLMEnvironmentConfigured: data.LLMEnvironmentConfigured,
-									Themes:                   themes.Options(),
-									SelectedTheme:            data.Theme,
-								})
+								<section id="settings-page" class="panel-page settings-page" hidden hx-get={ "/settings?chat=" + data.ChatID } hx-trigger="settings-open" hx-swap="outerHTML">
+									<span class="htmx-indicator" role="status">Loading settings...</span>
+									<button type="button" hx-get={ "/settings?chat=" + data.ChatID } hx-target="#settings-page" hx-swap="outerHTML">Retry loading settings</button>
+								</section>
 								@HistoryPage(data.ChatID)
 							</div>
 						</div>

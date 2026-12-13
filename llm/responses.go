@@ -95,12 +95,16 @@ func (c *Client) completeResponse(ctx context.Context, endpoint endpointCandidat
 	}
 
 	payload := struct {
+		Stream    bool                   `json:"stream,omitempty"`
+		CacheKey  string                 `json:"prompt_cache_key,omitempty"`
 		Model     string                 `json:"model"`
 		Input     []any                  `json:"input"`
 		Tools     []responseTool         `json:"tools,omitempty"`
 		Reasoning *reasoningEffortConfig `json:"reasoning,omitempty"`
 	}{
 		Model:     c.model,
+		Stream:    c.streamText != nil,
+		CacheKey:  c.cacheKey,
 		Input:     input,
 		Tools:     requestTools,
 		Reasoning: c.reasoningConfig(),

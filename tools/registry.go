@@ -36,6 +36,13 @@ type Tool interface {
 	Execute(ctx context.Context, arguments json.RawMessage) (string, error)
 }
 
+// ParallelTool opts independent, concurrency-safe reads into bounded waves.
+// Unknown tools and mutations always run alone.
+type ParallelTool interface {
+	Tool
+	ParallelSafe() bool
+}
+
 // CapabilityTool optionally groups several tools under one selectable
 // capability name. Ordinary tools expose their Definition.Name as a
 // single-tool capability; multiple tools may share a capability only when

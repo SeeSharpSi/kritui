@@ -2,6 +2,7 @@ package kritui_db
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	_ "embed"
 	"errors"
@@ -316,7 +317,8 @@ func checkpointCompletion(ctx context.Context, db *sql.DB, chatID int64, expecte
 		return CheckpointResult{}, ErrChatNotFound
 	}
 
-	current, err := getMessageSnapshot(ctx, tx, chatID)
+	digest := sha256.New()
+	current, err := readSnapshot(ctx, tx, chatID, digest)
 	if err != nil {
 		return CheckpointResult{}, fmt.Errorf("reload messages for checkpoint: %w", err)
 	}
@@ -441,9 +443,12 @@ func checkpointCompletion(ctx context.Context, db *sql.DB, chatID int64, expecte
 		}
 	}
 
-	snapshot, err := getMessageSnapshot(ctx, tx, chatID)
-	if err != nil {
-		return CheckpointResult{}, fmt.Errorf("reload checkpoint messages: %w", err)
+	snapshot := current
+	if changed {
+		snapshot, err = extendSnapshot(ctx, tx, current, digest)
+		if err != nil {
+			return CheckpointResult{}, fmt.Errorf("reload checkpoint messages: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return CheckpointResult{}, fmt.Errorf("commit checkpoint: %w", err)

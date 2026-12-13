@@ -155,9 +155,9 @@ func TestHomeHandlerRendersStoredSystemPrompt(t *testing.T) {
 		t.Fatalf("seed system prompt: %v", err)
 	}
 
-	request := httptest.NewRequest(http.MethodGet, "/?chat=8", nil)
+	request := httptest.NewRequest(http.MethodGet, "/settings?chat=8", nil)
 	response := httptest.NewRecorder()
-	homeHandler(database, newTestToolRegistry(t), newTestCommandRegistry(t, database), newToolCallStore())(response, request)
+	settingsHandler(database, newTestToolRegistry(t))(response, request)
 
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body = %q", response.Code, http.StatusOK, response.Body.String())

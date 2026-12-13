@@ -146,6 +146,7 @@ func newMux(database *sql.DB, toolRegistry *tools.Registry, commandRegistry *com
 	mux.HandleFunc("POST /chats/{chat}/completion/stop", completionStopHandler(database, toolCalls))
 	mux.HandleFunc("POST /chats/{chat}/title", chatTitleHandler(database, toolCalls))
 	mux.HandleFunc("POST /messages", messageHandler(database, toolRegistry, commandRegistry, toolCalls, toolCallLogger))
+	mux.HandleFunc("GET /chats/{chat}/earlier", earlierMessagesHandler(database))
 	mux.HandleFunc("PUT /chats/{chat}/messages/{message}", messageEditHandler(database, toolRegistry, toolCalls, toolCallLogger))
 	mux.HandleFunc("POST /chats/{chat}/messages/{message}/share", messageShareHandler(database))
 	mux.HandleFunc("POST /chats/{chat}/messages/{message}/share/publish", messageSharePublishHandler(database))

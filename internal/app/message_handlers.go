@@ -172,7 +172,7 @@ func messageHandler(database *sql.DB, registry *tools.Registry, commandRegistry 
 		}
 		autoAppendText := ""
 		if len(attachments) > 0 {
-			effectiveConfig, configErr := effectiveLLMConfig(r.Context(), database)
+			effectiveConfig, configErr := resolveProviderConfig(r.Context(), database, request.providerID)
 			if configErr == nil {
 				support, known := modelSupport(r.Context(), effectiveConfig, request.model, strconv.FormatInt(request.chatID, 10))
 				if known {
@@ -386,6 +386,14 @@ func messageAttachmentHandler(database *sql.DB) http.HandlerFunc {
 			http.Error(w, "Failed to load attachment.", http.StatusInternalServerError)
 			return
 		}
+		if r.URL.Query().Get("preview") == "1" {
+			switch attachment.MediaType {
+			case "image/png", "image/jpeg", "image/webp":
+				w.Header().Set("Content-Type", attachment.MediaType)
+				http.ServeContent(w, r, attachment.Filename, time.Time{}, bytes.NewReader(attachment.Data))
+				return
+			}
+		}
 		if attachment.MediaType != "application/pdf" {
 			http.Error(w, "Attachment not found.", http.StatusNotFound)
 			return
@@ -473,7 +481,7 @@ func messageCompletionHandler(database *sql.DB, registry *tools.Registry, toolCa
 	}
 }
 
-func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request messageRequest, requestID string, tracker *toolCallTracker, toolCalls *toolCallStore, toolCallLogger *log.Logger, clientTimezone string) (terminal string, succeeded bool) {
+func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request messageRequest, requestID string, tracker *toolCallTracker, toolCalls *toolCallStore, toolCallLogger *log.Logger, clientTimezone string, completed *kritui_db.MessageSnapshot) (terminal string, succeeded bool) {
 	turnStarted := time.Now()
 	fail := func(message string) string {
 		return completionFailure(ctx, database, request, requestID, message)
@@ -514,7 +522,18 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 		terminal = fail("Failed to load model settings.")
 		return
 	}
+	var preview func(string)
+	origin, _ := url.Parse(effectiveConfig.Endpoint)
+	stream := origin != nil && origin.Scheme == "https" && (origin.Hostname() == "api.openai.com" || origin.Hostname() == "api.anthropic.com")
+	if value, ok := os.LookupEnv("KRITUI_STREAMING"); ok {
+		stream, _ = strconv.ParseBool(value)
+	}
+	if stream {
+		preview = tracker.preview
+	}
 	client, err := llm.New(effectiveConfig.APIKey, request.model, effectiveConfig.Endpoint, llm.ClientOptions{
+		StreamText:        preview,
+		CacheScope:        fmt.Sprintf("kritui:%d:%d:%d", kritui_db.UserID(ctx), provider.ID, request.chatID),
 		SessionID:         strconv.FormatInt(request.chatID, 10),
 		ReasoningEffort:   request.reasoningEffort,
 		PreferredEndpoint: preferredEndpoint,
@@ -554,7 +573,7 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 	var modelInfo llm.ModelInfo
 	modelInfoKnown := false
 	if messagesHaveImageAttachments(messages) || messagesHavePDFAttachments(messages) {
-		modelInfo, modelInfoKnown = modelSupportWithClient(ctx, client, request.model, effectiveConfig.Endpoint)
+		modelInfo, modelInfoKnown = modelSupport(ctx, provider, request.model, request.chat)
 	}
 	conversationMessages, err := prepareMessagesForModel(ctx, messages, modelInfo)
 	if err != nil {
@@ -734,8 +753,8 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 	conversation.SetToolResultSummaryPrompt(compactionPrompt)
 	conversation.SetToolCallLogger(toolCallLogger)
 	conversation.SetToolCallObserver(tracker.observe)
-	conversation.SetToolProgress(func(ctx context.Context, assistant llm.Message, results []llm.Message) error {
-		return kritui_db.SaveToolProgress(ctx, database, request.chatID, snapshot, assistant, results)
+	conversation.SetBatchProgress(func(ctx context.Context, assistant llm.Message, results []llm.Message, started int) error {
+		return kritui_db.SaveToolBatch(ctx, database, request.chatID, snapshot, assistant, results, started)
 	})
 	conversation.SetToolResultElisionObserver(func(observerContext context.Context, results []llm.ToolResultElision) error {
 		toolCalls.workMu.Lock()
@@ -781,11 +800,19 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 		if err != nil {
 			return llm.ConversationInput{}, err
 		}
+		if len(boundary.Generated) > 0 && boundary.NeedsContinuation && modelContextWindow(boundaryContext, provider, request.model) > 0 {
+			// Display-only elision flags can change while the summary runs.
+			history := slices.Clone(snapshot.Messages)
+			for i := range history {
+				history[i].ToolCalls = slices.Clone(history[i].ToolCalls)
+			}
+			go precomputeCompaction(boundaryContext, database, request.chatID, provider, request.model, history, requestOverhead)
+		}
 		input := llm.ConversationInput{}
 		for _, item := range delivered {
 			boundarySupport := modelInfo
 			if !modelInfoKnown && (hasImageAttachments(item.Message.Attachments) || hasPDFAttachments(item.Message.Attachments)) {
-				boundarySupport, _ = modelSupportWithClient(boundaryContext, client, request.model, effectiveConfig.Endpoint)
+				boundarySupport, _ = modelSupport(boundaryContext, provider, request.model, request.chat)
 			}
 			prepared, err := prepareMessagesForModel(boundaryContext, []llm.Message{item.Message}, boundarySupport)
 			if err != nil {
@@ -843,10 +870,9 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 	if err := kritui_db.SetLatestAssistantDuration(ctx, database, request.chatID, time.Since(turnStarted).Milliseconds()); err != nil {
 		log.Printf("completion %s: record turn duration: %v", requestID, err)
 	}
-	if snapshot, snapshotErr := kritui_db.GetMessageSnapshot(ctx, database, request.chatID); snapshotErr == nil {
-		go precomputeCompaction(context.WithoutCancel(ctx), database, request.chatID, provider, request.model, snapshot.Messages, turnOverhead)
-	}
+	go precomputeCompaction(context.WithoutCancel(ctx), database, request.chatID, provider, request.model, snapshot.Messages, turnOverhead)
 	scheduleNtfyCompletion(ctx, database, request.chatID)
+	*completed = snapshot
 	terminal = ""
 	succeeded = true
 	return
@@ -1307,9 +1333,8 @@ func editUserMessage(ctx context.Context, database *sql.DB, chatID, messageID in
 	if err := kritui_db.SetCompletionState(ctx, tx, chatID, completion); err != nil {
 		return err
 	}
-	if err := kritui_db.DeleteChatCompactions(ctx, tx, chatID); err != nil {
-		return err
-	}
+	// Truncation removes boundaries after the edit. Earlier checkpoints
+	// summarize only the unchanged prefix before their retained message.
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit message edit: %w", err)
 	}

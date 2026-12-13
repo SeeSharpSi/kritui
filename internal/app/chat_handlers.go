@@ -86,7 +86,7 @@ func homeHandler(database *sql.DB, toolRegistry *tools.Registry, commandRegistry
 				return
 			}
 		}
-		messages, err := kritui_db.GetMessages(r.Context(), database, chatID)
+		messages, err := kritui_db.DisplayMessages(r.Context(), database, chatID)
 		if err != nil {
 			log.Printf("get messages: %v", err)
 			renderPageError(w, r, http.StatusInternalServerError, "Failed to load messages.")
@@ -96,7 +96,7 @@ func homeHandler(database *sql.DB, toolRegistry *tools.Registry, commandRegistry
 		if !completionActive && len(messages) > 0 && messages[len(messages)-1].Role == "user" {
 			// Completion persistence happens before the active marker is released.
 			// Re-read once to close the small race between those two observations.
-			messages, err = kritui_db.GetMessages(r.Context(), database, chatID)
+			messages, err = kritui_db.DisplayMessages(r.Context(), database, chatID)
 			if err != nil {
 				log.Printf("reload messages after completion: %v", err)
 				renderPageError(w, r, http.StatusInternalServerError, "Failed to load messages.")
@@ -188,25 +188,13 @@ func homeHandler(database *sql.DB, toolRegistry *tools.Registry, commandRegistry
 		}
 		defaultID := defaultProviderID(r.Context(), database, catalog.Entries)
 		selectedProviderID = selectionProviderID(catalog.Entries, selectedProviderID, defaultID)
-		models, modelNames, modelProviders, modelDetails, _ := modelCatalogData(catalog, selectedProviderID, selectedModel)
 		defaultProviderSetting, err := kritui_db.GetDefaultProviderID(r.Context(), database)
 		if err != nil {
 			log.Printf("get default provider: %v", err)
 		}
 		defaultSelectedProvider := selectionProviderID(catalog.Entries, defaultProviderSetting, defaultID)
-		summaryProviderID, err := kritui_db.GetToolResultElisionSummaryProviderID(r.Context(), database)
-		if err != nil {
-			log.Printf("get summary provider: %v", err)
-		}
 		ensureCatalogOption(&catalog, catalog.Entries, defaultSelectedProvider, defaultID, renderSettings.defaultModel)
-		titleProviderSetting := renderSettings.titleGeneration.ProviderID
-		if renderSettings.titleGeneration.Model == "" {
-			titleProviderSetting = 0
-		} else {
-			titleProviderSetting = selectionProviderID(catalog.Entries, titleProviderSetting, defaultID)
-		}
-		ensureCatalogOption(&catalog, catalog.Entries, titleProviderSetting, defaultID, renderSettings.titleGeneration.Model)
-		models, modelNames, modelProviders, modelDetails, _ = modelCatalogData(catalog, selectedProviderID, selectedModel)
+		models, modelNames, modelProviders, modelDetails, _ := modelCatalogData(catalog, selectedProviderID, selectedModel)
 		chatTitle, err := kritui_db.GetChatTitle(r.Context(), database, chatID)
 		if err != nil {
 			log.Printf("get chat title: %v", err)
@@ -217,60 +205,41 @@ func homeHandler(database *sql.DB, toolRegistry *tools.Registry, commandRegistry
 
 		var page bytes.Buffer
 		home := templates.HomeData{
-			ChatID:                    chat,
-			ChatTitle:                 chatTitle,
-			Compaction:                compactionView,
-			ChatURL:                   chatURL,
-			Messages:                  messages,
-			Models:                    models,
-			ModelListFallback:         catalog.Fallback,
-			ModelDetails:              modelDetails,
-			ModelNames:                modelNames,
-			ModelProviders:            modelProviders,
-			SelectedModel:             selectedModel,
-			SelectedModelValue:        modelSelectionValue(selectedProviderID, selectedModel),
-			SelectedProviderID:        selectedProviderID,
-			SelectedReasoningEffort:   selectedEffort,
-			DefaultReasoningEffort:    renderSettings.reasoningEffort,
-			TitleReasoningEffort:      renderSettings.titleGeneration.ReasoningEffort,
-			DefaultModel:              renderSettings.defaultModel,
-			DefaultModelValue:         modelSelectionValue(defaultSelectedProvider, renderSettings.defaultModel),
-			DefaultProviderID:         defaultSelectedProvider,
-			TitleGenerationModel:      renderSettings.titleGeneration.Model,
-			TitleGenerationModelValue: modelSelectionValue(titleProviderSetting, renderSettings.titleGeneration.Model),
-			TitleGenerationProviderID: titleProviderSetting,
-			Providers:                 catalog.Providers,
-			SummaryProviderID:         summaryProviderID,
-			MaxToolRounds:             renderSettings.maxToolRounds,
-			SystemPrompt:              renderSettings.systemPrompt,
-			CompactionPrompt:          renderSettings.compactionPrompt,
-			TitleGenerationEnabled:    renderSettings.titleGeneration.Enabled,
-			CompactionAuto:            renderSettings.compactionAuto,
-			CompactionKeepTokens:      renderSettings.compactionKeepTokens,
-			CompactionBufferPercent:   renderSettings.compactionBufferPercent,
-			CompactionModel:           renderSettings.compactionModel,
-			ShowCompletionTime:        renderSettings.showCompletionTime,
-			ToolResultElision:         renderSettings.toolResultElision,
-			Tools:                     toolRegistry.Names(),
-			EnabledTools:              enabledTools,
-			DefaultTools:              renderSettings.defaultTools,
-			ToolPrompts:               renderSettings.toolPrompts,
-			MCPServers:                renderSettings.mcpServers,
-			GitHosts:                  renderSettings.gitHosts,
-			PromptAppends:             renderSettings.promptAppends,
-			NtfySettings:              renderSettings.ntfySettings,
-			LLMSettings:               renderSettings.llmSettings,
-			LLMEnvironmentConfigured:  renderSettings.llmEnvManaged,
-			EnabledAppendIDs:          enabledAppendIDs,
-			CompletionRequestID:       completion.requestID,
-			CompletionStarted:         completion.started,
-			CompletionStartedAt:       completion.startedAt,
-			CompletionInterrupted:     completionState.Pending && !completionActive,
-			CompletionFailure:         completionState.Failure,
-			CompletionStopped:         completionState.Stopped && !completionActive,
-			Inbox:                     inbox,
-			CommandDefinitions:        commandRegistry.Definitions(),
-			Theme:                     renderSettings.theme,
+			ChatID:                  chat,
+			ChatTitle:               chatTitle,
+			Compaction:              compactionView,
+			ChatURL:                 chatURL,
+			Messages:                messages,
+			Models:                  models,
+			ModelListFallback:       catalog.Fallback,
+			ModelDetails:            modelDetails,
+			ModelNames:              modelNames,
+			ModelProviders:          modelProviders,
+			SelectedModel:           selectedModel,
+			SelectedModelValue:      modelSelectionValue(selectedProviderID, selectedModel),
+			SelectedProviderID:      selectedProviderID,
+			SelectedReasoningEffort: selectedEffort,
+			DefaultReasoningEffort:  renderSettings.reasoningEffort,
+			DefaultModel:            renderSettings.defaultModel,
+			DefaultModelValue:       modelSelectionValue(defaultSelectedProvider, renderSettings.defaultModel),
+			DefaultProviderID:       defaultSelectedProvider,
+			Providers:               catalog.Providers,
+			ShowCompletionTime:      renderSettings.showCompletionTime,
+			Tools:                   toolRegistry.Names(),
+			EnabledTools:            enabledTools,
+			DefaultTools:            renderSettings.defaultTools,
+			MCPServers:              renderSettings.mcpServers,
+			PromptAppends:           renderSettings.promptAppends,
+			EnabledAppendIDs:        enabledAppendIDs,
+			CompletionRequestID:     completion.requestID,
+			CompletionStarted:       completion.started,
+			CompletionStartedAt:     completion.startedAt,
+			CompletionInterrupted:   completionState.Pending && !completionActive,
+			CompletionFailure:       completionState.Failure,
+			CompletionStopped:       completionState.Stopped && !completionActive,
+			Inbox:                   inbox,
+			CommandDefinitions:      commandRegistry.Definitions(),
+			Theme:                   renderSettings.theme,
 		}
 		if err := templates.Home(home).Render(r.Context(), &page); err != nil {
 			log.Printf("render page: %v", err)
@@ -285,27 +254,13 @@ func homeHandler(database *sql.DB, toolRegistry *tools.Registry, commandRegistry
 // homeRenderSettings gathers the configuration values the chat page renders.
 // Prompt appends and default tools may arrive preloaded from chat allocation.
 type homeRenderSettings struct {
-	reasoningEffort         string
-	promptAppends           []kritui_db.PromptAppend
-	defaultModel            string
-	maxToolRounds           int
-	systemPrompt            string
-	compactionPrompt        string
-	titleGeneration         kritui_db.TitleGenerationSettings
-	compactionAuto          bool
-	compactionKeepTokens    int
-	compactionBufferPercent int
-	compactionModel         string
-	showCompletionTime      bool
-	toolResultElision       llm.ToolResultElisionConfig
-	defaultTools            []string
-	toolPrompts             map[string]string
-	mcpServers              []kritui_db.MCPServer
-	gitHosts                []kritui_db.GitHost
-	ntfySettings            kritui_db.NtfySettings
-	llmSettings             kritui_db.LLMSettings
-	llmEnvManaged           bool
-	theme                   themes.Theme
+	reasoningEffort    string
+	promptAppends      []kritui_db.PromptAppend
+	defaultModel       string
+	showCompletionTime bool
+	defaultTools       []string
+	mcpServers         []kritui_db.MCPServer
+	theme              themes.Theme
 }
 
 // loadHomeRenderSettings fetches every not-yet-loaded settings value in the
@@ -331,38 +286,9 @@ func loadHomeRenderSettings(ctx context.Context, database *sql.DB, promptAppends
 		log.Printf("get default model: %v", err)
 		return homeRenderSettings{}, fmt.Errorf("load default model: %w", err)
 	}
-	if settings.maxToolRounds, err = kritui_db.GetMaxToolRounds(ctx, database, llm.DefaultMaxToolCallRounds); err != nil {
-		log.Printf("get max tool rounds: %v", err)
-		return homeRenderSettings{}, fmt.Errorf("load max tool rounds: %w", err)
-	}
-	if settings.systemPrompt, err = kritui_db.GetSystemPrompt(ctx, database); err != nil {
-		log.Printf("get system prompt: %v", err)
-		return homeRenderSettings{}, fmt.Errorf("load system prompt: %w", err)
-	}
-	if settings.compactionPrompt, err = kritui_db.GetCompactionPrompt(ctx, database); err != nil {
-		log.Printf("get compaction prompt: %v", err)
-		return homeRenderSettings{}, fmt.Errorf("load compaction prompt: %w", err)
-	}
-	compactionSettings, err := kritui_db.GetCompactionConfig(ctx, database)
-	if err != nil {
-		log.Printf("get compaction config: %v", err)
-		return homeRenderSettings{}, fmt.Errorf("load compaction config: %w", err)
-	}
-	settings.compactionAuto = compactionSettings.Auto
-	settings.compactionKeepTokens = compactionSettings.KeepTokens
-	settings.compactionBufferPercent = compactionSettings.BufferPercent
-	settings.compactionModel = compactionSettings.Model
 	if settings.showCompletionTime, err = kritui_db.GetShowCompletionTime(ctx, database); err != nil {
 		log.Printf("get completion time display: %v", err)
 		return homeRenderSettings{}, fmt.Errorf("load completion time display: %w", err)
-	}
-	if settings.toolResultElision, err = kritui_db.GetToolResultElision(ctx, database); err != nil {
-		log.Printf("get tool result elision: %v", err)
-		return homeRenderSettings{}, fmt.Errorf("load tool result elision: %w", err)
-	}
-	if settings.titleGeneration, err = kritui_db.GetTitleGenerationSettings(ctx, database); err != nil {
-		log.Printf("get title generation settings: %v", err)
-		return homeRenderSettings{}, fmt.Errorf("load title generation settings: %w", err)
 	}
 	if !defaultToolsLoaded {
 		if settings.defaultTools, err = kritui_db.GetDefaultEnabledTools(ctx, database, nil); err != nil {
@@ -374,23 +300,6 @@ func loadHomeRenderSettings(ctx context.Context, database *sql.DB, promptAppends
 		log.Printf("get MCP servers: %v", err)
 		return homeRenderSettings{}, fmt.Errorf("load MCP servers: %w", err)
 	}
-	if settings.toolPrompts, err = kritui_db.GetToolPrompts(ctx, database); err != nil {
-		log.Printf("get tool prompts: %v", err)
-		return homeRenderSettings{}, fmt.Errorf("load tool prompts: %w", err)
-	}
-	if settings.gitHosts, err = kritui_db.GetGitHosts(ctx, database); err != nil {
-		log.Printf("get git hosts: %v", err)
-		return homeRenderSettings{}, fmt.Errorf("load git hosts: %w", err)
-	}
-	if settings.ntfySettings, err = kritui_db.GetNtfySettings(ctx, database); err != nil {
-		log.Printf("get ntfy settings: %v", err)
-		return homeRenderSettings{}, fmt.Errorf("load ntfy settings: %w", err)
-	}
-	if settings.llmSettings, err = kritui_db.GetLLMSettings(ctx, database); err != nil {
-		log.Printf("get llm settings: %v", err)
-		return homeRenderSettings{}, fmt.Errorf("load llm settings: %w", err)
-	}
-	settings.llmEnvManaged = llmEnvironmentConfigured()
 	if settings.theme, err = loadStoredTheme(ctx, database); err != nil {
 		log.Printf("load theme: %v", err)
 		return homeRenderSettings{}, fmt.Errorf("load theme: %w", err)
@@ -496,7 +405,7 @@ func chatStateHandler(database *sql.DB, toolCalls *toolCallStore) http.HandlerFu
 			if readErr != nil || !owned {
 				return
 			}
-			messages, readErr = kritui_db.GetMessages(r.Context(), database, chatID)
+			messages, readErr = kritui_db.DisplayMessages(r.Context(), database, chatID)
 			if readErr != nil {
 				return
 			}
@@ -558,6 +467,28 @@ func chatStateHandler(database *sql.DB, toolCalls *toolCallStore) http.HandlerFu
 	}
 }
 
+func earlierMessagesHandler(database *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		chat := r.PathValue("chat")
+		id, ok := positiveID(chat)
+		before, valid := positiveID(r.URL.Query().Get("before"))
+		if !ok || !valid {
+			http.Error(w, "Invalid message cursor.", 400)
+			return
+		}
+		messages, err := kritui_db.DisplayMessagesBefore(r.Context(), database, id, before)
+		if err != nil {
+			http.Error(w, "Chat unavailable.", 404)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if err := templates.MessagesWithCompaction(chat, latestCompactionForDisplay(r.Context(), database, id), messages...).Render(r.Context(), w); err != nil {
+			log.Printf("render older messages: %v", err)
+		}
+	}
+}
+
 func historyHandler(database *sql.DB, toolCalls *toolCallStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		chat := r.URL.Query().Get("chat")
@@ -606,7 +537,11 @@ func historyActivityHandler(toolCalls *toolCallStore) http.HandlerFunc {
 		active := toolCalls.activeChatIDs(kritui_db.UserID(r.Context()), ids)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		for _, chatID := range ids {
+		known := r.URL.Query().Get("known")
+		for i, chatID := range ids {
+			if len(known) == len(ids) && ((known[i] == '1' && active[chatID]) || (known[i] == '0' && !active[chatID])) {
+				continue
+			}
 			if err := templates.HistoryActivity(chatID, active[chatID], true).Render(r.Context(), w); err != nil {
 				log.Printf("render history activity for chat %d: %v", chatID, err)
 				return
@@ -1742,6 +1677,9 @@ func historyEntriesFragment(ctx context.Context, database *sql.DB, toolCalls *to
 	}
 	if err := templates.HistoryError("", true).Render(ctx, &fragment); err != nil {
 		return "", fmt.Errorf("render history status: %w", err)
+	}
+	if beforeUpdatedAt != "" {
+		return fragment.String(), nil
 	}
 	count, err := chatHistoryCount(ctx, database)
 	if err != nil {

@@ -108,13 +108,9 @@ func TestModelSupportChecksProviderThenCatalog(t *testing.T) {
 	service := newCatalogService(t, catalogFixture(providerAPI, "test-model", modelWithFullMetadata))
 	useModelsDevService(t, service)
 
-	client, err := llm.New("key", "test-model", providerAPI+"/responses")
-	if err != nil {
-		t.Fatal(err)
-	}
-	info, known := modelSupportWithClient(context.Background(), client, "test-model", providerAPI+"/responses")
+	info, known := modelSupport(t.Context(), providerEntry{Endpoint: providerAPI + "/responses", APIKey: "key"}, "test-model", "")
 	if !known {
-		t.Fatal("modelSupportWithClient() known = false")
+		t.Fatal("modelSupport() known = false")
 	}
 	if info.ImageSupport != llm.InputSupportUnsupported {
 		t.Errorf("image support = %v, want provider-declared unsupported", info.ImageSupport)
@@ -133,11 +129,7 @@ func TestModelSupportFallsBackWhenProviderModelsFail(t *testing.T) {
 	service := newCatalogService(t, catalogFixture(providerAPI, "test-model", modelWithFullMetadata))
 	useModelsDevService(t, service)
 
-	client, err := llm.New("key", "test-model", providerAPI+"/responses")
-	if err != nil {
-		t.Fatal(err)
-	}
-	info, known := modelSupportWithClient(context.Background(), client, "test-model", providerAPI+"/responses")
+	info, known := modelSupport(t.Context(), providerEntry{Endpoint: providerAPI + "/responses", APIKey: "key"}, "test-model", "")
 	if !known || info.ImageSupport != llm.InputSupportSupported || info.PDFSupport != llm.InputSupportUnsupported {
 		t.Fatalf("catalog fallback = %#v, %v", info, known)
 	}
@@ -306,7 +298,7 @@ func TestHomeShowsModelsDevFallbackNote(t *testing.T) {
 	if !strings.Contains(bodyText, "Using models.dev fallback") {
 		t.Fatal("home page missing models.dev fallback note")
 	}
-	if !strings.Contains(bodyText, `value="model-a"`) || !strings.Contains(bodyText, `value="selected-model"`) {
+	if !strings.Contains(bodyText, `/model-a"`) || !strings.Contains(bodyText, `/selected-model"`) {
 		t.Fatal("home page missing fallback model options")
 	}
 	if !strings.Contains(bodyText, `aria-label="Image"`) {

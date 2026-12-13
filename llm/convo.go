@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
+	"sync"
 
 	"seesharpsi/kritui/tools"
 )
@@ -51,11 +53,13 @@ type ConversationInput struct {
 // the model. A Conversation must not be used concurrently.
 type Conversation struct {
 	client            *Client
+	stableSystem      string
 	registry          *tools.Registry
 	maxToolRounds     int
 	toolCallLogger    *log.Logger
 	toolCallObserver  func(ToolCall, bool, string)
-	toolProgress      func(context.Context, Message, []Message) error
+	toolProgress      func(context.Context, Message, []Message, int) error
+	parallel          bool
 	roundBoundary     func(context.Context, ConversationBoundary) (ConversationInput, error)
 	messages          []Message
 	toolResultElision ToolResultElisionConfig
@@ -63,6 +67,7 @@ type Conversation struct {
 	summarizer        *Client
 	summaryPrompt     string
 	summaryCache      map[int]string
+	summaryByInput    map[[32]byte]string
 	requestShaper     func(context.Context, []Message, []tools.Definition) ([]Message, error)
 	overflowHandler   func(context.Context) error
 }
@@ -70,6 +75,16 @@ type Conversation struct {
 // SetToolProgress records the completed prefix before starting each call and
 // once after the last call. A storage error must stop further execution.
 func (c *Conversation) SetToolProgress(save func(context.Context, Message, []Message) error) {
+	c.parallel = false
+	c.toolProgress = nil
+	if save != nil {
+		c.toolProgress = func(ctx context.Context, m Message, results []Message, _ int) error { return save(ctx, m, results) }
+	}
+}
+
+// SetBatchProgress enables parallel reads with durable in-flight tracking.
+func (c *Conversation) SetBatchProgress(save func(context.Context, Message, []Message, int) error) {
+	c.parallel = save != nil
 	c.toolProgress = save
 }
 
@@ -120,6 +135,7 @@ func NewConversation(client *Client, registry *tools.Registry, promptContext Pro
 
 	return &Conversation{
 		client:        client,
+		stableSystem:  systemPromptBase(promptContext) + "\n\n" + invariantPDFInstructions,
 		registry:      registry,
 		maxToolRounds: DefaultMaxToolCallRounds,
 		messages: append(
@@ -156,6 +172,7 @@ func (c *Conversation) SetToolResultElision(config ToolResultElisionConfig, summ
 	c.toolResultElision = config
 	c.summarizer = summarizer
 	c.summaryCache = nil
+	c.summaryByInput = nil
 	return nil
 }
 
@@ -192,6 +209,7 @@ func (c *Conversation) SetToolResultSummaryPrompt(prompt string) {
 	if c != nil && c.summaryPrompt != prompt {
 		c.summaryPrompt = prompt
 		c.summaryCache = nil
+		c.summaryByInput = nil
 	}
 }
 
@@ -227,6 +245,7 @@ func (c *Conversation) Complete(ctx context.Context) error {
 	var definitions []tools.Definition
 	if c.registry != nil {
 		definitions = c.registry.Definitions()
+		slices.SortFunc(definitions, func(a, b tools.Definition) int { return strings.Compare(a.Name, b.Name) })
 	}
 
 	toolRounds := 0
@@ -266,6 +285,7 @@ func (c *Conversation) Complete(ctx context.Context) error {
 			}
 			requestMessages = shaped
 		}
+		requestMessages = c.cacheableMessages(requestMessages)
 		if rejectedSize > 0 && requestSize(requestMessages) >= rejectedSize {
 			return ErrOverflowUnchanged
 		}
@@ -312,15 +332,32 @@ func (c *Conversation) Complete(ctx context.Context) error {
 		c.messages = append(c.messages, cloneMessage(completion))
 
 		resultStart := len(c.messages)
-		for _, call := range calls {
+		for i := 0; i < len(calls); {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			end := i + 1
+			if c.parallel && len(uncertain) == 0 && c.parallelRead(calls[i]) {
+				for end < len(calls) && end-i < 3 && c.parallelRead(calls[end]) {
+					end++
+				}
+			}
 			if c.toolProgress != nil {
-				if err := c.toolProgress(ctx, completion, c.messages[resultStart:]); err != nil {
+				if err := c.toolProgress(ctx, completion, c.messages[resultStart:], end); err != nil {
 					return err
 				}
 			}
+			if end-i > 1 {
+				results, err := c.readWave(ctx, calls[i:end])
+				if err != nil {
+					return err
+				}
+				c.messages = append(c.messages, results...)
+				i = end
+				continue
+			}
+			call := calls[i]
+			i = end
 			result := UnknownToolOutcome
 			if len(uncertain) == 0 || !uncertain[callKey(call.Function)] {
 				result, err = c.executeToolCall(ctx, call)
@@ -337,7 +374,7 @@ func (c *Conversation) Complete(ctx context.Context) error {
 
 		results := c.messages[resultStart:]
 		if c.toolProgress != nil {
-			if err := c.toolProgress(ctx, completion, results); err != nil {
+			if err := c.toolProgress(ctx, completion, results, len(calls)); err != nil {
 				return err
 			}
 		}
@@ -472,10 +509,73 @@ func (c *Conversation) applyRoundBoundaryInput(input ConversationInput) (bool, e
 		}
 	}
 	if input.PromptContext != nil {
+		c.stableSystem = systemPromptBase(*input.PromptContext) + "\n\n" + invariantPDFInstructions
 		c.messages[0] = Message{Role: "system", Content: systemPromptWithContext(*input.PromptContext)}
 	}
 	c.messages = append(c.messages, messages...)
 	return len(messages) > 0, nil
+}
+
+// Keep the current clock and attachment inventory near the active request.
+// Canonical history, including snapshotted prompts, remains untouched.
+func (c *Conversation) cacheableMessages(messages []Message) []Message {
+	if c.client.cacheKey == "" && !c.client.cacheMessages && !c.client.openCodeGo {
+		return messages
+	}
+	if len(messages) == 0 || messages[0].Role != "system" || c.stableSystem == "" {
+		return messages
+	}
+	tail, ok := strings.CutPrefix(messages[0].Content, c.stableSystem)
+	if !ok || tail == "" {
+		return messages
+	}
+	for i := len(messages) - 1; i > 0; i-- {
+		if messages[i].Role != "user" || strings.HasPrefix(messages[i].Content, "<conversation-checkpoint>") {
+			continue
+		}
+		out := slices.Clone(messages)
+		out[0].Content = c.stableSystem
+		out[i].Content += tail
+		return out
+	}
+	return messages
+}
+
+func (c *Conversation) parallelRead(call ToolCall) bool {
+	if c.registry == nil {
+		return false
+	}
+	tool, _ := c.registry.Lookup(call.Function.Name)
+	read, ok := tool.(tools.ParallelTool)
+	return ok && read.ParallelSafe()
+}
+
+func (c *Conversation) readWave(ctx context.Context, calls []ToolCall) ([]Message, error) {
+	results := make([]Message, len(calls))
+	errs := make([]error, len(calls))
+	var wg sync.WaitGroup
+	for i, call := range calls {
+		if c.toolCallObserver != nil {
+			c.toolCallObserver(call, true, "")
+		}
+		wg.Go(func() {
+			defer func() {
+				if recover() != nil {
+					errs[i] = errors.New("llm: read tool panicked")
+				}
+			}()
+			result, err := c.runTool(ctx, call)
+			results[i] = Message{Role: "tool", ToolCallID: call.ID, Content: result}
+			errs[i] = err
+		})
+	}
+	wg.Wait()
+	for i, call := range calls {
+		if c.toolCallObserver != nil {
+			c.toolCallObserver(call, false, results[i].Content)
+		}
+	}
+	return results, errors.Join(errs...)
 }
 
 func (c *Conversation) executeToolCall(ctx context.Context, call ToolCall) (result string, err error) {
@@ -485,6 +585,10 @@ func (c *Conversation) executeToolCall(ctx context.Context, call ToolCall) (resu
 			c.toolCallObserver(call, false, result)
 		}()
 	}
+	return c.runTool(ctx, call)
+}
+
+func (c *Conversation) runTool(ctx context.Context, call ToolCall) (result string, err error) {
 	defer func() {
 		if c.toolCallLogger == nil {
 			return

@@ -74,8 +74,8 @@ func TestHomeHandlerRendersToolPrompts(t *testing.T) {
 		t.Fatal(err)
 	}
 	response := httptest.NewRecorder()
-	homeHandler(database, newTestToolRegistry(t), newTestCommandRegistry(t, database), newToolCallStore())(
-		response, httptest.NewRequest(http.MethodGet, "/?chat=1", nil))
+	settingsHandler(database, newTestToolRegistry(t))(
+		response, httptest.NewRequest(http.MethodGet, "/settings?chat=1", nil))
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d; %s", response.Code, response.Body.String())
 	}

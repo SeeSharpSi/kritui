@@ -537,7 +537,7 @@ func TestHomeHandlerRendersCommandAutocomplete(t *testing.T) {
 	}
 }
 
-func TestHomeHandlerPreloadsSettingsAndEmptyHistoryShell(t *testing.T) {
+func TestHomeHandlerLazySettingsAndEmptyHistoryShell(t *testing.T) {
 	database := openTestDatabase(t)
 	seedCurrentChat(t, database, 8)
 	if _, err := database.Exec(`INSERT INTO chats (id, title) VALUES (7, 'Loaded lazily')`); err != nil {
@@ -565,10 +565,9 @@ func TestHomeHandlerPreloadsSettingsAndEmptyHistoryShell(t *testing.T) {
 		`aria-label="Settings"`,
 		`id="settings-page"`,
 		`class="panel-page settings-page"`,
-		`hx-post="/settings?chat=8"`,
+		`hx-get="/settings?chat=8"`,
 		`hx-target="#settings-page"`,
-		`hx-include="#append-picker input[name='append']:checked, #tool-picker input[name='tool']:checked"`,
-		`name="append_selection" value="1"`,
+		`hx-trigger="settings-open"`,
 		`id="history-page"`,
 		`class="panel-page history-page"`,
 		`id="history-error"`,
@@ -583,7 +582,10 @@ func TestHomeHandlerPreloadsSettingsAndEmptyHistoryShell(t *testing.T) {
 	if count := strings.Count(body, `hx-get="/history?chat=8"`); count != 1 {
 		t.Errorf("first-page history request count = %d, want 1", count)
 	}
-	requireNotContains(t, body, `hx-get="/settings?chat=8"`, "Loaded lazily", "loadHistory")
+	requireNotContains(t, body, `hx-post="/settings?chat=8"`, "Loaded lazily", "loadHistory")
+	panel := httptest.NewRecorder()
+	settingsHandler(database, newTestToolRegistry(t))(panel, httptest.NewRequest(http.MethodGet, "/settings?chat=8", nil))
+	requireContains(t, panel.Body.String(), `hx-post="/settings?chat=8"`, `hx-include="#append-picker input[name='append']:checked, #tool-picker input[name='tool']:checked"`, `name="append_selection" value="1"`)
 
 	script, err := fs.ReadFile(staticFiles, "static/app.js")
 	if err != nil {
@@ -682,7 +684,7 @@ func TestHomeHandlerRendersEndpointModels(t *testing.T) {
 		t.Fatalf("status = %d, want %d", response.Code, http.StatusOK)
 	}
 	requireContains(t, response.Body.String(),
-		`value="model-a"`, `value="model-b"`,
+		`value="-1/model-a"`, `value="-1/model-b"`,
 		`name="tool" value="webfetch"`, `name="tool" value="websearch"`,
 	)
 }
@@ -701,7 +703,7 @@ func TestHomeHandlerUsesStoredDefaultModel(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", response.Code, http.StatusOK)
 	}
-	requireContains(t, response.Body.String(), "<strong>stored-default</strong>", `value="stored-default"`)
+	requireContains(t, response.Body.String(), "<strong>stored-default</strong>", `value="0/stored-default"`)
 	requireNotContains(t, response.Body.String(), "env-model")
 }
 
@@ -730,7 +732,7 @@ func TestHomeHandlerUsesMostRecentResponseModel(t *testing.T) {
 	}
 	requireContains(t, response.Body.String(),
 		"<strong>latest-model</strong>",
-		`value="default-model"`,
+		`value="0/default-model"`,
 	)
 	requireNotContains(t, response.Body.String(), `class="model-picker"><summary><strong>default-model</strong></summary>`)
 }
@@ -2611,7 +2613,10 @@ func TestSettingsHandlerStoresTitleGenerationSettings(t *testing.T) {
 	if homeResponse.Code != http.StatusOK {
 		t.Fatalf("home status = %d, want %d; body = %q", homeResponse.Code, http.StatusOK, homeResponse.Body.String())
 	}
-	requireContains(t, homeResponse.Body.String(),
+	requireNotContains(t, homeResponse.Body.String(), `name="title_generation_enabled"`)
+	panel := httptest.NewRecorder()
+	settingsHandler(database, newTestToolRegistry(t))(panel, httptest.NewRequest(http.MethodGet, "/settings?chat=8", nil))
+	requireContains(t, panel.Body.String(),
 		`name="title_generation_enabled" value="1" checked`,
 		`name="title_generation_model" value="0/title-model"`,
 	)
@@ -3656,6 +3661,9 @@ func TestHomeHandlerRendersNtfyDestinationWithoutSecret(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body = %q", response.Code, http.StatusOK, response.Body.String())
 	}
+	requireNotContains(t, response.Body.String(), apiKey, "https://ntfy.example")
+	response = httptest.NewRecorder()
+	settingsHandler(database, newTestToolRegistry(t))(response, httptest.NewRequest(http.MethodGet, "/settings?chat=1", nil))
 	requireContains(t, response.Body.String(), `name="ntfy_endpoint" value="https://ntfy.example"`, `name="ntfy_topic" value="kritui"`)
 	requireNotContains(t, response.Body.String(), apiKey)
 }
@@ -4882,6 +4890,31 @@ func TestMessageToolStreamHandlerPushesToolCallState(t *testing.T) {
 	)
 	requireNotContains(t, completedEvent, `class="braille-spinner"`)
 	requireContains(t, closeEvent, "data: \n")
+}
+
+func TestMessageToolStreamEscapesAndAppendsPreview(t *testing.T) {
+	store := newToolCallStore()
+	id := newToolCallRequest(t, store, 1)
+	tracker, ok := store.claim(id, 1, "", nil)
+	if !ok {
+		t.Fatal("claim failed")
+	}
+	tracker.preview("<script>")
+	w := newFlushingResponseRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/messages/tools?request="+id, nil)
+	done := make(chan struct{})
+	go func() { defer close(done); messageToolStreamHandler(store)(w, r) }()
+	waitForTestSignal(t, w.flushes, "initial preview")
+	tracker.preview("<script>more")
+	waitForTestSignal(t, w.flushes, "preview update")
+	store.delete(id)
+	waitForTestSignal(t, done, "preview closed")
+	body := w.Body.String()
+	requireContains(t, body, `#completion-preview-`+id, `&lt;script&gt;`, `hx-swap="beforeend"><span>more</span>`)
+	requireNotContains(t, body, "<script>")
+	if strings.Count(body, "#completion-tools-") != 1 {
+		t.Fatal("preview rerendered tools")
+	}
 }
 
 func TestMessageToolStreamHandlerSendsHeartbeat(t *testing.T) {

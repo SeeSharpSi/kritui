@@ -47,6 +47,8 @@ type WebSearchTool struct {
 	HTTPClient *http.Client
 }
 
+func (WebSearchTool) ParallelSafe() bool { return true }
+
 // NewWebSearchTool creates a websearch tool for a SearXNG server.
 func NewWebSearchTool(serverURL string) *WebSearchTool {
 	return &WebSearchTool{URL: serverURL}

@@ -18,6 +18,78 @@ type boundaryTestTool struct {
 	executions *int
 }
 
+type concurrentLookup struct {
+	boundaryTestTool
+	arrived chan struct{}
+	release chan struct{}
+}
+
+func (concurrentLookup) ParallelSafe() bool { return true }
+func (t concurrentLookup) Execute(ctx context.Context, args json.RawMessage) (string, error) {
+	t.arrived <- struct{}{}
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-t.release:
+		return string(args), nil
+	}
+}
+
+func TestParallelToolWaves(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	tool := concurrentLookup{arrived: make(chan struct{}, 4), release: make(chan struct{})}
+	registry, err := tools.NewRegistry(tool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []ToolCall
+	for i := range 4 {
+		calls = append(calls, ToolCall{ID: fmt.Sprint(i), Type: "function", Function: FunctionCall{Name: "boundary_lookup", Arguments: fmt.Sprintf(`{"i":%d}`, i)}})
+	}
+	p := newElisionProvider(t, elisionToolResponse(calls...), boundaryFinalResponse("done", 10))
+	c := newBoundaryTestConversation(t, p.server.URL, nil, PromptContext{CurrentTime: time.Now()})
+	c.registry = registry
+	var waves []int
+	c.SetBatchProgress(func(_ context.Context, _ Message, _ []Message, started int) error {
+		waves = append(waves, started)
+		return nil
+	})
+	done := make(chan error, 1)
+	go func() { done <- c.Complete(ctx) }()
+	for range 3 {
+		select {
+		case <-tool.arrived:
+		case err := <-done:
+			t.Fatalf("ended early: %v", err)
+		case <-ctx.Done():
+			t.Fatal("reads serialized")
+		}
+	}
+	if len(tool.arrived) != 0 {
+		t.Fatal("wave exceeded bound")
+	}
+	close(tool.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(waves) != "[3 4 4]" {
+		t.Fatalf("journal reservations %v", waves)
+	}
+	index := 0
+	for _, m := range c.Messages() {
+		if m.Role == "tool" {
+			if m.ToolCallID != calls[index].ID || m.Content != calls[index].Function.Arguments {
+				t.Fatal("out of order")
+			}
+			index++
+		}
+	}
+	if index != 4 {
+		t.Fatal("missing results")
+	}
+}
+
 func (boundaryTestTool) Definition() tools.Definition {
 	return tools.Definition{
 		Name:        "boundary_lookup",

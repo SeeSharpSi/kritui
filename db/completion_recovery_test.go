@@ -70,3 +70,35 @@ func TestRecoverInterruptedBatch(t *testing.T) {
 		t.Fatalf("after recovery: %+v %v", state, err)
 	}
 }
+
+func TestRecoverInterruptedWave(t *testing.T) {
+	db := openMessagesTestDatabase(t, "")
+	ctx := encryptedInboxTestContext(t)
+	if _, err := db.Exec("INSERT INTO chats(id) VALUES(1)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InsertMessage(ctx, db, 1, 0, llm.Message{Role: "user", Content: "start"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetCompletionState(ctx, db, 1, CompletionState{Model: "model", Pending: true}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := GetMessageSnapshot(ctx, db, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := llm.Message{Role: "assistant"}
+	for _, id := range []string{"one", "two", "later"} {
+		a.ToolCalls = append(a.ToolCalls, llm.ToolCall{ID: id, Type: "function", Function: llm.FunctionCall{Name: "lookup", Arguments: "{}"}})
+	}
+	if err := SaveToolBatch(ctx, db, 1, s, a, nil, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecoverToolProgress(ctx, db, 1); err != nil {
+		t.Fatal(err)
+	}
+	m, err := GetMessages(ctx, db, 1)
+	if err != nil || len(m) != 5 || m[2].Content != llm.UnknownToolOutcome || m[3].Content != llm.UnknownToolOutcome || !strings.Contains(m[4].Content, "Not started") {
+		t.Fatalf("recovery: %+v %v", m, err)
+	}
+}

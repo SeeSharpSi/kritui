@@ -65,6 +65,8 @@ type WebFetchTool struct {
 	HTTPClient *http.Client
 }
 
+func (WebFetchTool) ParallelSafe() bool { return true }
+
 // NewWebFetchTool creates a webfetch tool using a public-destination-only client.
 func NewWebFetchTool() *WebFetchTool {
 	return &WebFetchTool{}

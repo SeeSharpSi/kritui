@@ -9,7 +9,6 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -48,6 +47,7 @@ type Service struct {
 
 	mu                 sync.RWMutex
 	providers          map[string]Provider
+	exact, stripped    map[string]Provider
 	payload            []byte
 	etag               string
 	fetchedAt          time.Time
@@ -214,14 +214,14 @@ func (s *Service) refreshIfStale() {
 	if s == nil {
 		return
 	}
-	s.mu.Lock()
+	s.mu.RLock()
 	stale := s.staleLocked()
 	now := s.now().UTC()
 	if !stale || (!s.lastRefreshAttempt.IsZero() && now.Sub(s.lastRefreshAttempt) < refreshRetryInterval) {
-		s.mu.Unlock()
+		s.mu.RUnlock()
 		return
 	}
-	s.mu.Unlock()
+	s.mu.RUnlock()
 	if !s.refreshing.CompareAndSwap(false, true) {
 		return
 	}
@@ -250,10 +250,7 @@ func (s *Service) Models(endpoint string) ([]string, bool) {
 		return nil, false
 	}
 	s.refreshIfStale()
-	s.mu.RLock()
-	providers := s.providers
-	s.mu.RUnlock()
-	provider, ok := matchProvider(providers, target)
+	provider, ok := s.matchProvider(target)
 	if !ok {
 		return nil, false
 	}
@@ -283,14 +280,7 @@ func (s *Service) Lookup(endpoint, modelID string) (ProviderModel, bool) {
 		return ProviderModel{}, false
 	}
 	s.refreshIfStale()
-	s.mu.RLock()
-	providers := s.providers
-	s.mu.RUnlock()
-	if len(providers) == 0 {
-		return ProviderModel{}, false
-	}
-
-	provider, ok := matchProvider(providers, target)
+	provider, ok := s.matchProvider(target)
 	if !ok {
 		return ProviderModel{}, false
 	}
@@ -319,8 +309,23 @@ func (s *Service) currentPayload() (string, []byte) {
 }
 
 func (s *Service) install(providers map[string]Provider, payload []byte, etag string, fetchedAt time.Time) {
+	exact, stripped := make(map[string]Provider), make(map[string]Provider)
+	for _, provider := range providers {
+		api := NormalizeEndpoint(provider.API)
+		if api == "" {
+			continue
+		}
+		if p, ok := exact[api]; !ok || provider.ID < p.ID {
+			exact[api] = provider
+		}
+		key := stripV1(api)
+		if p, ok := stripped[key]; !ok || provider.ID < p.ID {
+			stripped[key] = provider
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.exact, s.stripped = exact, stripped
 	s.providers = providers
 	s.payload = append([]byte(nil), payload...)
 	s.etag = etag
@@ -371,47 +376,14 @@ func parseProviders(payload []byte) (map[string]Provider, error) {
 	return providers, nil
 }
 
-func matchProvider(providers map[string]Provider, target string) (Provider, bool) {
-	exact := matchProviderVariant(providers, target, false)
-	if exact != nil {
-		return *exact, true
+func (s *Service) matchProvider(target string) (Provider, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if p, ok := s.exact[target]; ok {
+		return p, true
 	}
-	stripped := matchProviderVariant(providers, stripV1(target), true)
-	if stripped != nil {
-		return *stripped, true
-	}
-	return Provider{}, false
-}
-
-func matchProviderVariant(providers map[string]Provider, target string, strip bool) *Provider {
-	ids := make([]string, 0, len(providers))
-	for id := range providers {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-
-	var best *Provider
-	bestLength := -1
-	for _, id := range ids {
-		provider := providers[id]
-		api := NormalizeEndpoint(provider.API)
-		if api == "" {
-			continue
-		}
-		if strip {
-			api = stripV1(api)
-		}
-		if api != target {
-			continue
-		}
-		length := endpointPathLength(api)
-		if length > bestLength || (length == bestLength && (best == nil || id < best.ID)) {
-			candidate := provider
-			best = &candidate
-			bestLength = length
-		}
-	}
-	return best
+	p, ok := s.stripped[stripV1(target)]
+	return p, ok
 }
 
 func resolveModel(provider Provider, modelID string) (string, Model, bool) {

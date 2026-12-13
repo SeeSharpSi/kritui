@@ -45,29 +45,14 @@ func newPDFConversionError(format string, values ...any) error {
 	return &pdfConversionError{message: fmt.Sprintf(format, values...)}
 }
 
-// modelSupportWithClient returns metadata for one model. Provider metadata is
+// modelSupport returns metadata for one model. Provider metadata is
 // authoritative; models.dev fills fields the provider did not declare. The
 // boolean is false when neither source knows the model.
-func modelSupportWithClient(ctx context.Context, client *llm.Client, model, endpoint string) (llm.ModelInfo, bool) {
-	providerInfo, providerKnown := llm.ModelInfo{}, false
-	if infos, err := client.ModelInfos(ctx); err == nil {
-		for _, info := range infos {
-			if info.ID == model {
-				providerInfo, providerKnown = info, true
-				break
-			}
-		}
-	}
-	catalogInfo, catalogKnown := catalogModelSupport(endpoint, model)
-	return mergeModelSupport(providerInfo, providerKnown, catalogInfo, catalogKnown)
-}
-
-func modelSupport(ctx context.Context, config kritui_db.LLMConfig, model, sessionID string) (llm.ModelInfo, bool) {
-	client, err := llm.New(config.APIKey, model, config.Endpoint, llm.ClientOptions{SessionID: sessionID})
-	if err != nil {
-		return catalogModelSupport(config.Endpoint, model)
-	}
-	return modelSupportWithClient(ctx, client, model, config.Endpoint)
+func modelSupport(ctx context.Context, provider providerEntry, model, sessionID string) (llm.ModelInfo, bool) {
+	_, infos := providerModels(ctx, provider, sessionID)
+	info, known := infos[model]
+	fallback, ok := catalogModelSupport(provider.Endpoint, model)
+	return mergeModelSupport(info, known, fallback, ok)
 }
 
 // prepareMessagesForModel replaces PDF attachments with page images when the

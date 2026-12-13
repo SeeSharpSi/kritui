@@ -79,9 +79,9 @@ func TestSettingsHandlerToolResultElisionRoundTripsAndHomeReload(t *testing.T) {
 		t.Fatalf("name home chat: %v", err)
 	}
 	page := httptest.NewRecorder()
-	homeHandler(database, newTestToolRegistry(t), newTestCommandRegistry(t, database), newToolCallStore())(
+	settingsHandler(database, newTestToolRegistry(t))(
 		page,
-		httptest.NewRequest(http.MethodGet, "/?chat=8", nil),
+		httptest.NewRequest(http.MethodGet, "/settings?chat=8", nil),
 	)
 	if page.Code != http.StatusOK {
 		t.Fatalf("home status = %d, want %d; body = %q", page.Code, http.StatusOK, page.Body.String())

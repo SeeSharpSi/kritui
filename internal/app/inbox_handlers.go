@@ -263,7 +263,8 @@ func runMessageCompletion(ctx context.Context, database *sql.DB, registry *tools
 	}
 	for {
 		var succeeded bool
-		terminal, succeeded = runMessageCompletionTurn(ctx, database, request, requestID, tracker, store, logger, timezone)
+		var snapshot kritui_db.MessageSnapshot
+		terminal, succeeded = runMessageCompletionTurn(ctx, database, request, requestID, tracker, store, logger, timezone, &snapshot)
 		if !succeeded {
 			return
 		}
@@ -272,11 +273,9 @@ func runMessageCompletion(ctx context.Context, database *sql.DB, registry *tools
 			store.workMu.Unlock()
 			return
 		}
-		snapshot, err := kritui_db.GetMessageSnapshot(ctx, database, request.chatID)
-		var next kritui_db.CheckpointResult
-		if err == nil {
-			next, err = kritui_db.CheckpointCompletionWithState(ctx, database, request.chatID, snapshot, nil, "input", kritui_db.CompletionState{Model: request.model, ProviderID: request.providerID, Tools: request.toolNames, ReasoningEffort: request.reasoningEffort})
-		}
+		// Compare against the exact boundary this worker produced. The
+		// transaction still verifies the digest before admitting queued input.
+		next, err := kritui_db.CheckpointCompletionWithState(ctx, database, request.chatID, snapshot, nil, "input", kritui_db.CompletionState{Model: request.model, ProviderID: request.providerID, Tools: request.toolNames, ReasoningEffort: request.reasoningEffort})
 		if err != nil {
 			store.workMu.Unlock()
 			terminal = completionFailure(ctx, database, request, requestID, "Failed to advance prompt inbox.")

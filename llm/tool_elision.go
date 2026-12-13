@@ -2,8 +2,10 @@ package llm
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -83,7 +85,8 @@ func (c *Conversation) shapeToolResults(ctx context.Context) ([]Message, error) 
 	case "", ToolResultElisionNone:
 		return canonical, nil
 	}
-	shaped := cloneMessages(canonical)
+	// Only Content is replaced. Attachment and tool payloads are immutable.
+	shaped := slices.Clone(canonical)
 	freshStart := trailingToolBatchStart(canonical)
 	eligible := eligibleToolResults(canonical, freshStart, config)
 
@@ -97,6 +100,7 @@ func (c *Conversation) shapeToolResults(ctx context.Context) ([]Message, error) 
 	case ToolResultElisionSummarize:
 		if c.summaryCache == nil {
 			c.summaryCache = make(map[int]string)
+			c.summaryByInput = make(map[[32]byte]string)
 		}
 		for _, index := range eligible {
 			if len(canonical[index].Content) <= minToolResultSummaryBytes {
@@ -104,6 +108,19 @@ func (c *Conversation) shapeToolResults(ctx context.Context) ([]Message, error) 
 			}
 			summary, ok := c.summaryCache[index]
 			if !ok {
+				name, args := toolCallContext(canonical, index)
+				h := sha256.New()
+				fmt.Fprintf(h, "%q:%q:", name, args)
+				h.Write([]byte(canonical[index].Content))
+				var key [32]byte
+				copy(key[:], h.Sum(nil))
+				if cached, exists := c.summaryByInput[key]; exists {
+					c.summaryCache[index] = cached
+					if len(cached) < len(canonical[index].Content) {
+						shaped[index].Content = cached
+					}
+					continue
+				}
 				var err error
 				summary, err = c.summarizeToolResult(ctx, canonical, index)
 				if err != nil {
@@ -117,6 +134,7 @@ func (c *Conversation) shapeToolResults(ctx context.Context) ([]Message, error) 
 					continue
 				}
 				c.summaryCache[index] = summary
+				c.summaryByInput[key] = summary
 			}
 			if len(summary) <= len(canonical[index].Content) {
 				shaped[index].Content = summary
