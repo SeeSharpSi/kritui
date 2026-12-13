@@ -296,7 +296,7 @@ templ SettingsPage(data SettingsPanelData) {
 										</div>
 									</details>
 								}
-								@ThinkingPicker("default", data.ModelDetails[data.SelectedModel], data.ReasoningEffort)
+								@ThinkingPicker("default", data.ModelDetails[data.SelectedModelValue], data.ReasoningEffort)
 								if data.ModelListFallback {
 									<p class="settings-help settings-model-fallback">Using models.dev fallback</p>
 								}
@@ -394,7 +394,7 @@ templ SettingsPage(data SettingsPanelData) {
 							<p class="settings-help">Independent from chat thinking. Default uses the provider's settings.</p>
 						</div>
 						<div class="settings-control">
-							@ThinkingPicker("title", data.ModelDetails[data.TitleGenerationModel], data.TitleReasoningEffort)
+							@ThinkingPicker("title", data.ModelDetails[data.TitleGenerationModelValue], data.TitleReasoningEffort)
 						</div>
 					</div>
 					<div class="settings-field">

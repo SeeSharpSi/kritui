@@ -20,6 +20,55 @@ func usagePointer[T int | float64](value T) *T {
 	return &value
 }
 
+func TestMessageEditPreservesMultilineText(t *testing.T) {
+	const content = "First line\n\n</textarea> & <more>\nLast line"
+	var output bytes.Buffer
+	if err := UserMessage("7", llm.Message{ID: 1, Role: "user", Content: content}).Render(t.Context(), &output); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := html.Parse(&output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := htmlNodeByClass(doc, "message-edit-input")
+	if edit == nil || edit.Data != "textarea" || htmlAttributeValue(edit, "name") != "message" || htmlNodeText(edit) != content {
+		t.Fatalf("editor did not preserve multiline content: %+v", edit)
+	}
+}
+
+func TestHomeThinkingUsesSelectedProviderForEachPicker(t *testing.T) {
+	home := HomeData{
+		ChatID: "42", Theme: themes.Default(),
+		Models:        []string{"1/shared", "2/shared", "3/shared"},
+		SelectedModel: "shared", SelectedModelValue: "1/shared", SelectedReasoningEffort: "high",
+		DefaultModel: "shared", DefaultModelValue: "2/shared", DefaultReasoningEffort: "low",
+		TitleGenerationModel: "shared", TitleGenerationModelValue: "3/shared", TitleReasoningEffort: "medium",
+		ModelDetails: map[string]ModelDetail{
+			"1/shared": {ReasoningEfforts: []string{"high"}},
+			"2/shared": {ReasoningEfforts: []string{"low"}},
+			"3/shared": {ReasoningEfforts: []string{"medium"}},
+		},
+	}
+	var output bytes.Buffer
+	if err := Home(home).Render(t.Context(), &output); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := html.Parse(&output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for scope, want := range map[string]string{"chat": "high", "default": "low", "title": "medium"} {
+		picker := findHTMLNode(doc, func(n *html.Node) bool { return htmlAttributeValue(n, "id") == scope+"-thinking" })
+		if picker == nil {
+			t.Fatalf("missing %s picker", scope)
+		}
+		checked := findHTMLNode(picker, func(n *html.Node) bool { return n.Data == "input" && htmlNodeHasAttribute(n, "checked") })
+		if checked == nil || htmlAttributeValue(checked, "value") != want {
+			t.Errorf("%s picker: expected %s, got %+v", scope, want, checked)
+		}
+	}
+}
+
 func TestToolCallElisionPresentation(t *testing.T) {
 	const elisionTitle = `title="Tool result elided from model context"`
 	render := func(t *testing.T, calls []llm.ToolCall, errors map[string]string) string {

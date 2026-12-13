@@ -246,7 +246,7 @@ templ Home(data HomeData) {
 										<input class="model-search" type="search" aria-label="Search models" placeholder="Search models"/>
 									</div>
 								</details>
-								@ThinkingPicker("chat", data.ModelDetails[data.SelectedModel], data.SelectedReasoningEffort)
+								@ThinkingPicker("chat", data.ModelDetails[data.SelectedModelValue], data.SelectedReasoningEffort)
 								@ToolPicker(data.Tools, data.MCPServers, data.EnabledTools, false)
 								@AppendsPicker(data.PromptAppends, data.EnabledAppendIDs, false)
 							</div>

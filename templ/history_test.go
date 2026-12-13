@@ -67,11 +67,9 @@ func TestHistoryPagePollsCompletionActivity(t *testing.T) {
 	}
 	requireMarkupContains(t, output.String(),
 		`id="history-page"`,
-		`hx-get="/history/activity"`,
-		`hx-trigger="history-activity"`,
-		`hx-swap="none"`,
-		`hx-vals=`,
-		`data-chat-id`,
+		`class="history-activity-poll"`,
+		`data-activity-url="/history/activity"`,
+		`hx-indicator="this"`,
 	)
 }
 

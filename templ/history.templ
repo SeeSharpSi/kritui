@@ -142,10 +142,8 @@ templ HistoryPage(chatID string) {
 		</nav>
 		<div
 			class="history-activity-poll"
-			hx-get="/history/activity"
-			hx-trigger="history-activity"
-			hx-vals={ `js:{ids: Array.from(document.querySelectorAll('#history-entries [data-chat-id]')).map(function(row) { return row.dataset.chatId }).join(',')}` }
-			hx-swap="none"
+			data-activity-url="/history/activity"
+			hx-indicator="this"
 			aria-hidden="true"
 		></div>
 		@HistoryError("", false)

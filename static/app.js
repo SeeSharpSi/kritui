@@ -1257,16 +1257,36 @@ document.addEventListener('keydown', () => {
 
 let historyActivityPollTimer = 0;
 
+async function refreshHistoryActivity(page) {
+    const source = page.querySelector('.history-activity-poll');
+    if (!source) return;
+    const ids = Array.from(page.querySelectorAll('#history-entries [data-chat-id]'), row => row.dataset.chatId);
+    // Match maxHistoryActivityIDs. Keep requests sequential so htmx never
+    // drops a batch while the previous out-of-band updates are in flight.
+    const batchSize = 100;
+    for (let start = 0; start < ids.length; start += batchSize) {
+        if (!source.isConnected || page.hidden || document.hidden) return;
+        const batch = ids.slice(start, start + batchSize);
+        const url = `${source.dataset.activityUrl}?ids=${batch.join(',')}`;
+        await htmx.ajax('GET', url, { source, target: source, swap: 'none' });
+    }
+}
+
 function scheduleHistoryActivityPoll() {
     clearTimeout(historyActivityPollTimer);
     historyActivityPollTimer = 0;
     const page = document.getElementById('history-page');
     if (!page || !page.isConnected || page.hidden || document.hidden) return;
-    historyActivityPollTimer = setTimeout(() => {
+    historyActivityPollTimer = setTimeout(async () => {
         historyActivityPollTimer = 0;
         if (!page.isConnected || page.hidden || document.hidden) return;
-        page.querySelector('.history-activity-poll')?.dispatchEvent(new Event('history-activity'));
-        scheduleHistoryActivityPoll();
+        try {
+            await refreshHistoryActivity(page);
+        } catch {
+            // A network interruption should not stop future polls.
+        } finally {
+            if (page.isConnected && !historyActivityPollTimer) scheduleHistoryActivityPoll();
+        }
     }, 10000);
 }
 
@@ -1880,14 +1900,18 @@ document.addEventListener('keydown', (event) => {
         }
     }
 
-    if (input.matches('.message-edit-input')) {
-        if (event.key === 'Escape' && !event.isComposing) {
-            event.preventDefault();
-            closeMessageEditor(input.closest('.message.user'));
-        }
+    const editing = input.matches('.message-edit-input');
+    if (editing && event.key === 'Enter' && !event.isComposing && !event.shiftKey && !isCoarsePointer()) {
+        event.preventDefault();
+        input.form.requestSubmit();
         return;
     }
-    if (!input.matches('#message') || event.isComposing) {
+    if (editing && event.key === 'Escape' && !event.isComposing) {
+        event.preventDefault();
+        closeMessageEditor(input.closest('.message.user'));
+        return;
+    }
+    if ((!editing && !input.matches('#message')) || event.isComposing) {
         return;
     }
 
@@ -1898,11 +1922,13 @@ document.addEventListener('keydown', (event) => {
         input.value = input.value.slice(0, start) + '\n' + input.value.slice(end);
         const caret = start + 1;
         input.setSelectionRange(caret, caret);
+        if (editing) return;
         autoresizeMessageInput(input);
         updateCommandAutocomplete(input);
         return;
     }
 
+    if (editing) return;
     switch (event.key) {
     case 'ArrowDown':
         if (moveCommandSelection(input, 1)) {
