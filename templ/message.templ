@@ -628,6 +628,18 @@ templ pendingCompletion(chatID string, requestID string, model string, tools []s
 				@ToolCalls(view.ToolCalls, "", view.ToolErrors)
 			</div>
 			<div class="completion-status">
+				<button
+					type="button"
+					class="completion-stop"
+					hx-post={ "/chats/" + chatID + "/completion/stop" }
+					hx-vals={ completionStopVals(requestID) }
+					hx-swap="none"
+					hx-disable="this"
+					aria-label="Stop response"
+					title="Stop response"
+				>
+					@Icon("M6 6h12v12H6z")
+				</button>
 				<div class="completion-timer" role="timer" aria-live="off" aria-label={ "Waiting for " + model }>
 					<button
 						type="button"
@@ -655,18 +667,6 @@ templ pendingCompletion(chatID string, requestID string, model string, tools []s
 						</span>
 					</button>
 				</div>
-				<button
-					type="button"
-					class="completion-stop"
-					hx-post={ "/chats/" + chatID + "/completion/stop" }
-					hx-vals={ completionStopVals(requestID) }
-					hx-swap="none"
-					hx-disable="this"
-					aria-label="Stop response"
-					title="Stop response"
-				>
-					@Icon("M6 6h12v12H6z")
-				</button>
 			</div>
 		</div>
 		<div class="completion-network-error" role="alert" hidden>

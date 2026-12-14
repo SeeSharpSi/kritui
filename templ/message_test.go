@@ -687,8 +687,8 @@ func TestActiveCompletionStopButton(t *testing.T) {
 	if timer.Parent != status || stop.Parent != status {
 		t.Fatalf("stop button is not grouped immediately beside the timer: %s", output.String())
 	}
-	if nextHTMLElementSibling(timer) != stop {
-		t.Fatalf("stop button is not the timer's next element: %s", output.String())
+	if nextHTMLElementSibling(stop) != timer {
+		t.Fatalf("stop button is not immediately before the timer: %s", output.String())
 	}
 	for ancestor := stop.Parent; ancestor != nil; ancestor = ancestor.Parent {
 		if ancestor.Type != html.ElementNode {
