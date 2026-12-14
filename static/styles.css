@@ -347,13 +347,15 @@ main {
             }
 
             &.settings-page {
-                --settings-help-text: color-mix(in srgb, var(--color-text) 75%, var(--color-text-muted));
-                --settings-control-border: color-mix(in srgb, var(--color-border-strong) 55%, var(--color-text));
+                --settings-help-text: color-mix(in srgb, var(--color-text) 35%, var(--color-text-muted));
+                --settings-control-border: var(--color-border-strong);
                 --settings-input-background: var(--color-background);
-                --settings-header-background: color-mix(in srgb, var(--color-accent) 10%, var(--color-surface-muted));
-                gap: 1.5rem;
-                padding-bottom: 1rem;
-                scroll-padding-block: 1rem 6rem;
+                --settings-header-background: color-mix(in srgb, var(--color-accent) 4%, var(--color-surface-muted));
+                --settings-gutter: clamp(1rem, 2.5vw, 1.5rem);
+                gap: 1rem;
+                padding: 0 clamp(.5rem, 2vw, 1.25rem);
+                background: var(--color-background);
+                scroll-padding-block: 3.5rem 6rem;
             }
 
             .panel-heading {
@@ -374,36 +376,50 @@ main {
             .settings-main-form {
                 --settings-section-border: var(--color-border);
                 display: grid;
-                gap: 1.1rem;
+                gap: 1rem;
+                grid-template-columns: minmax(0, 1fr);
                 width: min(100%, 56rem);
                 margin: 0 auto;
+                padding-top: 1rem;
 
                 .settings-section {
                     min-width: 0;
                     overflow: visible;
                     border: 1px solid var(--settings-section-border);
+                    border-radius: .75rem;
                     background: var(--color-surface);
+
+                    > .settings-help {
+                        margin: 0 var(--settings-gutter) 1rem;
+                    }
                 }
 
                 .settings-section-heading {
-                    padding: 1rem 1.1rem;
+                    padding: 1rem var(--settings-gutter);
                     border-bottom: 1px solid var(--settings-section-border);
-                    background: var(--color-surface);
+                    border-radius: .75rem .75rem 0 0;
+                    background: var(--settings-header-background);
 
                     h2,
                     .settings-section-title {
-						display: block;
+                        display: flex;
+                        align-items: center;
+                        gap: .65rem;
                         margin: 0;
                         color: var(--color-text);
-                        font-size: 17px;
-						font-weight: 700;
-                        letter-spacing: .01em;
+                        font-size: 16px;
+                        font-weight: 600;
+
+                        svg {
+                            color: var(--color-accent);
+                            stroke-width: 1.75;
+                        }
                     }
 
 					.settings-section-description,
                     p {
 						display: block;
-                        margin: .3rem 0 0;
+                        margin: .35rem 0 0 calc(20px + .65rem);
                         color: var(--settings-help-text);
                         font-size: 12px;
                         line-height: 20px;
@@ -424,17 +440,15 @@ main {
 						}
 
 						&::after {
-							content: "+";
-							display: grid;
-							width: 1.75rem;
-							height: 1.75rem;
-							place-items: center;
-							border: 1px solid var(--settings-control-border);
-							background: var(--color-surface);
+							content: "";
+							width: .5rem;
+							height: .5rem;
+							margin-right: .25rem;
+							border-right: 2px solid;
+							border-bottom: 2px solid;
+							transform: rotate(45deg);
 							flex: 0 0 auto;
-							color: var(--color-text);
-							font-size: 1.15rem;
-							font-weight: 500;
+							color: var(--settings-help-text);
 						}
 
 						&:hover::after { border-color: var(--color-accent); }
@@ -443,11 +457,12 @@ main {
 					}
 
 					&[open]>.settings-section-heading::after {
-						content: "-";
+						transform: rotate(225deg);
 					}
 
 					&:not([open])>.settings-section-heading {
 						border-bottom: 0;
+						border-radius: inherit;
 					}
 
 					.settings-expandable-copy {
@@ -457,15 +472,32 @@ main {
 
                 .settings-fields {
                     display: grid;
+                    grid-template-columns: minmax(0, 1fr);
+                }
+
+                .settings-group-title {
+                    position: sticky;
+                    top: 0;
+                    z-index: 2;
+                    margin: 0;
+                    padding: .7rem var(--settings-gutter);
+                    border-block: 1px solid var(--color-border);
+                    background: var(--color-surface-muted);
+                    color: var(--color-text);
+                    font: 500 11px/1.4 var(--font-mono);
+                    text-transform: uppercase;
+                    letter-spacing: .08em;
                 }
 
                 .settings-field {
                     display: grid;
-                    grid-template-columns: minmax(9rem, .75fr) minmax(18rem, 1.25fr);
-                    gap: 1.5rem;
+                    grid-template-columns: minmax(0, 1fr) minmax(16rem, 1fr);
+                    gap: 2rem;
                     align-items: center;
-                    padding: 16px 18px;
+                    padding: 1.1rem var(--settings-gutter);
                     transition: background-color 150ms ease, box-shadow 150ms ease;
+
+                    &:last-child { border-radius: 0 0 .75rem .75rem; }
 
                     &:focus-within {
                         background: color-mix(in srgb, var(--color-accent) 4%, var(--color-surface));
@@ -517,8 +549,17 @@ main {
                     }
                 }
 
-                .settings-control:has(> .settings-tool-option > input[type="checkbox"][role="switch"]) {
-                    justify-content: flex-end;
+                .settings-field:has(> .settings-control > .settings-tool-option) {
+                    grid-template-columns: minmax(0, 1fr) auto;
+
+                    .settings-tool-option {
+                        width: auto;
+                        min-height: 2.75rem;
+                        padding: 0;
+                        border: none;
+                        background: none;
+                        box-shadow: none;
+                    }
                 }
 
                 .settings-help {
@@ -544,6 +585,7 @@ main {
                         padding: .7rem 2.5rem .7rem .8rem;
                         min-height: 2.75rem;
                         border: 1px solid var(--settings-control-border);
+                        border-radius: .45rem;
                         background: var(--settings-input-background);
                         color: var(--color-text);
                         cursor: pointer;
@@ -698,8 +740,9 @@ main {
                     }
                 }
 
-                .settings-field.settings-system-prompt-field {
-                    grid-template-columns: 1fr;
+                .settings-field.settings-system-prompt-field,
+                .settings-field.settings-tools-field {
+                    grid-template-columns: minmax(0, 1fr);
                     align-items: start;
                     gap: .75rem;
                 }
@@ -764,7 +807,7 @@ main {
                     padding: .7rem .8rem;
                     min-height: 2.75rem;
                     border: 1px solid var(--settings-control-border);
-                    border-radius: 0;
+                    border-radius: .45rem;
                     outline: none;
                     background: var(--settings-input-background);
                     color: var(--color-text);
@@ -797,7 +840,7 @@ main {
                     min-height: 2.75rem;
                     padding: .65rem .95rem;
                     border: 1px solid transparent;
-                    border-radius: 0;
+                    border-radius: .45rem;
                     font: inherit;
                     font-size: 13px;
                     font-weight: 600;
@@ -812,13 +855,13 @@ main {
 
                 input[type="checkbox"] {
                     position: relative;
-                    width: 2.5rem;
-                    height: 28px;
-                    min-width: 2.5rem;
-                    flex: 0 0 2.5rem;
+                    width: 42px;
+                    height: 24px;
+                    min-width: 42px;
+                    flex: 0 0 42px;
                     margin: 0;
-                    border: 1px solid var(--color-border);
-                    border-radius: 0;
+                    border: 1px solid var(--settings-control-border);
+                    border-radius: 999px;
                     appearance: none;
                     background: var(--color-surface-muted);
                     cursor: pointer;
@@ -829,11 +872,11 @@ main {
                         content: "";
                         position: absolute;
                         top: 50%;
-                        left: .25rem;
-                        width: .75rem;
-                        height: .75rem;
-                        border-radius: 0;
-                        background: var(--color-border-strong);
+                        left: 3px;
+                        width: 16px;
+                        height: 16px;
+                        border-radius: 50%;
+                        background: var(--color-text-muted);
                         transform: translateY(-50%);
                         transition: background-color 150ms ease, transform 150ms ease;
                     }
@@ -861,8 +904,8 @@ main {
 
                 .settings-tool-options {
                     display: grid;
-                    grid-template-columns: repeat(auto-fit, minmax(min(100%, 156px), 1fr));
-                    gap: .5rem;
+                    grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+                    gap: .85rem;
                 }
 
                 .settings-tool-prompt {
@@ -892,6 +935,7 @@ main {
 
                 .settings-tool-option {
                     width: 100%;
+                    border-radius: .45rem;
                     padding: .65rem .7rem;
                     border: 1px solid var(--color-border);
                     background: var(--color-surface-muted);
@@ -909,7 +953,6 @@ main {
                         border-color: var(--color-accent);
                         background: color-mix(in srgb, var(--color-accent) 12%, var(--color-surface));
                         color: var(--color-text);
-                        box-shadow: inset 3px 0 0 var(--color-accent);
                     }
 
                     span {
@@ -946,7 +989,7 @@ main {
                     padding: 1rem;
                     border: 1px solid var(--color-border);
                     background: var(--color-surface-muted);
-                    box-shadow: 2px 2px 0 0 color-mix(in srgb, var(--color-border-strong) 25%, var(--color-surface));
+                    border-radius: .5rem;
 
                     legend {
                         max-width: 100%;
@@ -1066,18 +1109,19 @@ main {
 
                 .settings-save-bar {
                     position: sticky;
-                    bottom: 0;
+                    bottom: .5rem;
                     z-index: 5;
                     display: flex;
                     align-items: center;
                     justify-content: space-between;
                     gap: 1rem;
-                    padding: .85rem 1rem;
-                    border: 1px solid var(--settings-control-border);
-                    border-top: 2px solid var(--settings-control-border);
+                    padding: .65rem var(--settings-gutter);
+                    border: 1px solid var(--color-border-strong);
+                    border-radius: .75rem;
+                    box-shadow: 0 6px 24px rgb(0 0 0 / 18%);
                     background: var(--color-surface);
                     color: var(--settings-help-text);
-                    font-size: 11px;
+                    font-size: 13px;
                 }
 
                 .settings-dialog {
@@ -1122,25 +1166,8 @@ main {
 
                 @media (max-width: 42rem) {
                     .settings-field {
-                        grid-template-columns: 1fr;
+                        grid-template-columns: minmax(0, 1fr);
                         gap: .75rem;
-                    }
-
-                    .settings-field:has(> .settings-control > .settings-tool-option > input[type="checkbox"][role="switch"]) {
-                        grid-template-columns: minmax(0, 1fr) max-content;
-                        align-items: center;
-                        gap: .75rem;
-
-                        > .settings-control {
-                            display: grid;
-                            grid-template-columns: max-content;
-                            justify-self: end;
-                        }
-
-                        .settings-tool-option {
-                            width: fit-content;
-                            max-width: 100%;
-                        }
                     }
                 }
 
@@ -4174,7 +4201,7 @@ body:has(#chat-title-request.htmx-request) #history-entries .history-entry.curre
     min-height: 2.75rem;
     padding: .45rem .85rem;
     border: 1px solid var(--color-border);
-    border-radius: 0;
+    border-radius: .45rem;
     background: transparent;
     font: inherit;
     font-size: .78rem;
@@ -4189,15 +4216,15 @@ body:has(#chat-title-request.htmx-request) #history-entries .history-entry.curre
 }
 
 #settings-page .settings-save-bar button.settings-save {
-    border-color: var(--color-text);
-    background: var(--color-text);
-    color: var(--color-background);
+    min-width: 7rem;
+    border-color: var(--color-accent);
+    background: var(--color-accent);
+    color: var(--color-on-accent);
 
     &:hover,
     &:focus-visible {
-        border-color: color-mix(in srgb, var(--color-text) 85%, var(--color-accent));
-        background: color-mix(in srgb, var(--color-text) 85%, var(--color-accent));
-        color: var(--color-background);
+        border-color: var(--color-text);
+        background: color-mix(in srgb, var(--color-accent) 88%, var(--color-text));
     }
 }
 
@@ -4223,11 +4250,12 @@ body:has(#chat-title-request.htmx-request) #history-entries .history-entry.curre
     box-sizing: border-box;
     width: min(100%, 56rem);
     margin: 0 auto 1rem;
-    padding: .85rem 1rem;
+    padding: .85rem var(--settings-gutter);
     border: 1px solid var(--color-border);
-    background: var(--color-surface-muted);
-    color: var(--color-text-muted);
-    font-size: 11px;
+    border-radius: .75rem;
+    background: var(--color-surface);
+    color: var(--settings-help-text);
+    font-size: 12px;
 
     .settings-logout-copy {
         display: grid;
@@ -4430,10 +4458,12 @@ body:has(#chat-title-request.htmx-request) #history-entries .history-entry.curre
 }
 
 .settings-provider {
+    min-width: 0;
     margin: 0;
-    padding: .75rem;
-    border: 1px solid var(--settings-control-border);
-    background: var(--settings-input-background);
+    padding: 1rem;
+    border: 1px solid var(--color-border);
+    border-radius: .5rem;
+    background: var(--color-surface-muted);
 }
 
 .settings-provider legend {
@@ -4462,6 +4492,7 @@ body:has(#chat-title-request.htmx-request) #history-entries .history-entry.curre
 
 .settings-provider-actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 1rem;

@@ -204,14 +204,16 @@ templ SettingsPage(data SettingsPanelData) {
 			{{ emptyProvider := ProviderCard{} }}
 			<section class="settings-section" aria-labelledby="theme-heading">
 				<header class="settings-section-heading">
-				<h2 id="theme-heading">Theme</h2>
-					<p>Colors for the whole interface.</p>
+					<h2 id="theme-heading">
+						@Icon("M3 4h18v13H3z", "M8 21h8M12 17v4")
+						Appearance
+					</h2>
 				</header>
 				<div class="settings-fields">
 					<div class="settings-field">
 						<div class="settings-field-copy">
 							<label for="theme">Theme</label>
-							<p class="settings-help">Applies everywhere after saving.</p>
+							<p class="settings-help">Applies across the app after saving.</p>
 						</div>
 						<div class="settings-control">
 							<select id="theme" name="theme">
@@ -224,12 +226,11 @@ templ SettingsPage(data SettingsPanelData) {
 					<div class="settings-field">
 						<div class="settings-field-copy">
 							<label for="show-completion-time">Show completion time</label>
-							<p class="settings-help">Show how long the last response took next to its token count.</p>
+							<p class="settings-help">Show response time next to the token count.</p>
 						</div>
 						<div class="settings-control">
 							<label class="settings-tool-option">
 								<input id="show-completion-time" type="checkbox" role="switch" name="show_completion_time" value="1" if data.ShowCompletionTime { checked }/>
-								<span>Enabled</span>
 							</label>
 						</div>
 					</div>
@@ -237,8 +238,10 @@ templ SettingsPage(data SettingsPanelData) {
 			</section>
 			<section class="settings-section" aria-labelledby="chat-defaults-heading">
 				<header class="settings-section-heading">
-				<h2 id="chat-defaults-heading">Chat defaults</h2>
-					<p>Starting point for every new conversation.</p>
+					<h2 id="chat-defaults-heading">
+						@Icon("M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z", "M8 9h8M8 13h5")
+						Chat defaults
+					</h2>
 				</header>
 				<div class="settings-fields">
 						<div class="settings-field">
@@ -302,15 +305,15 @@ templ SettingsPage(data SettingsPanelData) {
 								}
 							</div>
 					</div>
+					<h3 class="settings-group-title">Chat titles</h3>
 					<div class="settings-field">
 						<div class="settings-field-copy">
 							<label for="title-generation-enabled">Generate chat titles</label>
-							<p class="settings-help">Generate a short title from your first message while the response is being prepared. Manually renamed titles stay unchanged.</p>
+							<p class="settings-help">Use the first message to title new chats. Titles you edit stay unchanged.</p>
 						</div>
 						<div class="settings-control">
 							<label class="settings-tool-option">
 								<input id="title-generation-enabled" type="checkbox" role="switch" name="title_generation_enabled" value="1" if data.TitleGenerationEnabled { checked }/>
-								<span>Enabled</span>
 							</label>
 						</div>
 					</div>
@@ -397,15 +400,15 @@ templ SettingsPage(data SettingsPanelData) {
 							@ThinkingPicker("title", data.ModelDetails[data.TitleGenerationModelValue], data.TitleReasoningEffort)
 						</div>
 					</div>
+					<h3 class="settings-group-title">Context management</h3>
 					<div class="settings-field">
 						<div class="settings-field-copy">
 							<label for="compaction-auto">Auto-compact context</label>
-							<p class="settings-help">When the conversation approaches the model's context limit, summarize older messages and keep the recent tail. /compact always works.</p>
+							<p class="settings-help">Summarize older messages near the context limit. You can still run /compact manually.</p>
 						</div>
 						<div class="settings-control">
 							<label class="settings-tool-option">
 								<input id="compaction-auto" type="checkbox" role="switch" name="compaction_auto" value="1" if data.CompactionAuto { checked }/>
-								<span>Enabled</span>
 							</label>
 							<input type="hidden" name="compaction_form" value="1"/>
 						</div>
@@ -442,6 +445,7 @@ templ SettingsPage(data SettingsPanelData) {
 							</datalist>
 						</div>
 					</div>
+					<h3 class="settings-group-title">Instructions</h3>
 					<div class="settings-field settings-system-prompt-field">
 						<div class="settings-field-copy">
 							<label for="system-prompt">System prompt</label>
@@ -465,6 +469,7 @@ templ SettingsPage(data SettingsPanelData) {
 							</button>
 						</div>
 					</div>
+					<h3 class="settings-group-title">Tool use</h3>
 					<div class="settings-field">
 						<div class="settings-field-copy">
 							<label for="max-tool-rounds">Max tool-call rounds</label>
@@ -552,7 +557,7 @@ templ SettingsPage(data SettingsPanelData) {
 							</button>
 						</div>
 					</div>
-					<div class="settings-field">
+					<div class="settings-field settings-tools-field">
 						<div class="settings-field-copy">
 							<h3 id="default-tools-heading">Default tools</h3>
 							<p class="settings-help">Preselected for each new chat. Tool prompts are appended whenever that tool is enabled for a message.</p>
@@ -575,7 +580,10 @@ templ SettingsPage(data SettingsPanelData) {
 			</section>
 			<section class="settings-section" aria-labelledby="prompt-appends-heading">
 				<header class="settings-section-heading">
-				<h2 id="prompt-appends-heading">Prompt appends</h2>
+					<h2 id="prompt-appends-heading">
+						@Icon("M4 5h16M4 11h10M4 17h6", "M18 14v8M14 18h8")
+						Prompt appends
+					</h2>
 					<p>Presets appear in chat options; selected text is added to messages.</p>
 				</header>
 				<div class="settings-append-list">
@@ -605,7 +613,10 @@ templ SettingsPage(data SettingsPanelData) {
 			</section>
 			<section id="llm-settings" class="settings-section" aria-labelledby="llm-settings-heading">
 				<header class="settings-section-heading">
-					<h2 id="llm-settings-heading">Model providers</h2>
+					<h2 id="llm-settings-heading">
+						@Icon("M3 3h18v7H3zM3 14h18v7H3z", "M7 6.5h.01M7 17.5h.01")
+						Model providers
+					</h2>
 					<p>Each provider has its own endpoint and key. Model pickers list every provider's models.</p>
 				</header>
 				<input type="hidden" name="providers_form" value="1"/>
@@ -626,8 +637,11 @@ templ SettingsPage(data SettingsPanelData) {
 			</section>
 			<section id="ntfy-settings" class="settings-section" aria-labelledby="ntfy-settings-heading">
 				<header class="settings-section-heading">
-				<h2 id="ntfy-settings-heading">Notifications</h2>
-					<p>Send notification when response completes. Leave endpoint and topic empty to disable.</p>
+					<h2 id="ntfy-settings-heading">
+						@Icon("M6 9a6 6 0 0 1 12 0c0 5 3 6 3 8H3c0-2 3-3 3-8Z", "M10 20a2 2 0 0 0 4 0")
+						Notifications
+					</h2>
+					<p>Get notified when a response finishes. Leave endpoint and topic empty to disable.</p>
 				</header>
 				<div class="settings-fields">
 					<div class="settings-field">
@@ -684,7 +698,10 @@ templ SettingsPage(data SettingsPanelData) {
 			<details id="git-settings" class="settings-section settings-expandable" if data.GitHostsOpen { open }>
 				<summary class="settings-section-heading">
 					<span class="settings-expandable-copy">
-						<span id="git-settings-heading" class="settings-section-title">Git access</span>
+						<span id="git-settings-heading" class="settings-section-title">
+							@Icon("M6 3v12M9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM21 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM18 9c0 6-12 2-12 6")
+							Git access
+						</span>
 						<span class="settings-section-description">HTTPS Git hosts the agent may clone. Each host can have its own username and token; tokens are never shown to the agent.</span>
 					</span>
 				</summary>
@@ -710,7 +727,10 @@ templ SettingsPage(data SettingsPanelData) {
 			<details id="mcp-settings" class="settings-section settings-expandable" if data.MCPServersOpen { open }>
 				<summary class="settings-section-heading">
 					<span class="settings-expandable-copy">
-						<span id="mcp-settings-heading" class="settings-section-title">MCP servers</span>
+						<span id="mcp-settings-heading" class="settings-section-title">
+							@Icon("M8 3v5M16 3v5M5 8h14v3a7 7 0 0 1-14 0ZM12 18v4")
+							MCP servers
+						</span>
 						<span class="settings-section-description">Remote Streamable HTTP servers. Expand to add, edit, or remove connections.</span>
 					</span>
 				</summary>
