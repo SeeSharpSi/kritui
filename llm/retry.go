@@ -12,6 +12,7 @@ import (
 )
 
 // Retry only the provider POST, never a conversation boundary or tool.
+// Empty assistant responses are retried by completeEndpoint after validation.
 // All attempts share the original completion deadline.
 func retryDelay(err error, attempt int) (time.Duration, bool) {
 	if err == nil || attempt >= 2 {
@@ -37,6 +38,9 @@ func retryDelay(err error, attempt int) (time.Duration, bool) {
 		return delay, delay <= 30*time.Second
 	}
 	var network net.Error
+	if errors.Is(err, ErrEmptyResponse) {
+		return delay, true
+	}
 	return delay, errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) ||
 		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
 		errors.Is(err, syscall.EPIPE) || errors.As(err, &network) && network.Timeout()

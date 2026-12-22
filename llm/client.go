@@ -584,6 +584,27 @@ func (c *Client) complete(ctx context.Context, messages []Message, definitions [
 }
 
 func (c *Client) completeEndpoint(ctx context.Context, endpoint endpointCandidate, messages []Message, definitions []tools.Definition) (Message, error) {
+	for attempt := 0; ; attempt++ {
+		message, err := c.completeEndpointOnce(ctx, endpoint, messages, definitions)
+		if !errors.Is(err, ErrEmptyResponse) {
+			return message, err
+		}
+		delay, ok := retryDelay(err, attempt)
+		if !ok || ctx.Err() != nil {
+			return Message{}, err
+		}
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= delay {
+			return Message{}, err
+		}
+		select {
+		case <-ctx.Done():
+			return Message{}, ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+}
+
+func (c *Client) completeEndpointOnce(ctx context.Context, endpoint endpointCandidate, messages []Message, definitions []tools.Definition) (Message, error) {
 	switch endpoint.typeName {
 	case EndpointResponses:
 		return c.completeResponse(ctx, endpoint, messages, definitions)

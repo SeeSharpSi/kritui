@@ -81,9 +81,64 @@ func TestJournalFailurePreventsNextInvocation(t *testing.T) {
 	}
 }
 
+func TestEmptyAssistantResponseRetriesWithoutRepeatingTools(t *testing.T) {
+	requests, executions := 0, 0
+	var retriedPayload string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		switch requests {
+		case 1:
+			io.WriteString(w, boundaryToolCallResponse("id", 4))
+		case 2:
+			body, _ := io.ReadAll(r.Body)
+			retriedPayload = string(body)
+			io.WriteString(w, `{"model":"model","choices":[{"message":{"role":"assistant","content":""},"finish_reason":"stop"}]}`)
+		case 3:
+			body, _ := io.ReadAll(r.Body)
+			if string(body) != retriedPayload {
+				t.Error("empty response retry changed the provider request")
+			}
+			io.WriteString(w, boundaryFinalResponse("recovered", 8))
+		default:
+			t.Errorf("unexpected provider request %d", requests)
+		}
+	}))
+	defer server.Close()
+	c := newBoundaryTestConversation(t, server.URL, &executions, PromptContext{CurrentTime: time.Now()})
+	if err := c.Complete(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if executions != 1 || requests != 3 {
+		t.Fatalf("tools=%d requests=%d, want 1 and 3", executions, requests)
+	}
+	messages := c.Messages()
+	if got := messages[len(messages)-1].Content; got != "recovered" {
+		t.Fatalf("final message = %q, want recovered", got)
+	}
+}
+
+func TestEmptyAssistantResponseRetriesThenErrors(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		io.WriteString(w, `{"model":"model","choices":[{"message":{"role":"assistant","content":""},"finish_reason":"stop"}]}`)
+	}))
+	defer server.Close()
+	c := newBoundaryTestConversation(t, server.URL, nil, PromptContext{CurrentTime: time.Now()})
+	if err := c.Complete(t.Context()); !errors.Is(err, ErrEmptyResponse) || requests != 3 {
+		t.Fatalf("err=%v requests=%d, want ErrEmptyResponse after 3 attempts", err, requests)
+	}
+}
+
 func TestRetryBudgetAndCancellation(t *testing.T) {
 	if delay, ok := retryDelay(&APIError{StatusCode: 503, RetryAfter: "3"}, 0); !ok || delay != 3*time.Second {
 		t.Fatalf("retry delay %v, %v", delay, ok)
+	}
+	if delay, ok := retryDelay(ErrEmptyResponse, 1); !ok || delay != 500*time.Millisecond {
+		t.Fatalf("empty response retry delay %v, %v", delay, ok)
+	}
+	if _, ok := retryDelay(ErrEmptyResponse, 2); ok {
+		t.Fatal("empty response retried past budget")
 	}
 	if _, ok := retryDelay(&APIError{StatusCode: 429, RetryAfter: "120"}, 0); ok {
 		t.Fatal("must not retry earlier than Retry-After")
