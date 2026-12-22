@@ -4135,6 +4135,10 @@ main {
     }
 }
 
+body:has(#chat-title-request.htmx-request) #history-entries .history-entry.current .history-activity {
+    display: none;
+}
+
 body:has(#chat-title-request.htmx-request) #history-entries .history-entry.current .history-title-link {
     .history-title-text {
         display: none;

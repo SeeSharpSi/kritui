@@ -130,6 +130,7 @@ templ HistoryPage(chatID string) {
 		hx-target="#history-entries"
 		hx-swap="innerHTML"
 		hx-sync="this:replace"
+		hx-indicator="this"
 		hidden
 	>
 		<header class="panel-heading">

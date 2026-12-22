@@ -65,11 +65,21 @@ func TestHistoryPagePollsCompletionActivity(t *testing.T) {
 	if err := HistoryPage("7").Render(context.Background(), &output); err != nil {
 		t.Fatal(err)
 	}
-	requireMarkupContains(t, output.String(),
+	markup := output.String()
+	sectionStart := strings.Index(markup, "<section")
+	sectionEnd := strings.Index(markup, ">")
+	if sectionStart < 0 || sectionEnd < sectionStart {
+		t.Fatalf("history page section is missing: %s", markup)
+	}
+	requireMarkupContains(t, markup[sectionStart:sectionEnd],
 		`id="history-page"`,
+		`hx-get="/history?chat=7"`,
+		`hx-trigger="history-open"`,
+		`hx-indicator="this"`,
+	)
+	requireMarkupContains(t, markup,
 		`class="history-activity-poll"`,
 		`data-activity-url="/history/activity"`,
-		`hx-indicator="this"`,
 	)
 }
 

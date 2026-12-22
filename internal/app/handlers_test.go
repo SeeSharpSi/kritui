@@ -149,6 +149,31 @@ func TestStaticStylesDefineGlobalRequestOverlay(t *testing.T) {
 	requireNotContains(t, string(styles)[start:visible], "transition:")
 }
 
+func TestStaticStylesHideActivitySpinnerDuringTitleGeneration(t *testing.T) {
+	styles, err := fs.ReadFile(staticFiles, "static/styles.css")
+	if err != nil {
+		t.Fatalf("read embedded styles: %v", err)
+	}
+	css := string(styles)
+	activityTitleState := strings.Index(css, "body:has(#chat-title-request.htmx-request) #history-entries .history-entry.current .history-activity {")
+	titleLinkState := strings.Index(css, "body:has(#chat-title-request.htmx-request) #history-entries .history-entry.current .history-title-link {")
+	if activityTitleState == -1 || titleLinkState == -1 || titleLinkState < activityTitleState {
+		t.Fatalf("title generation spinner styles missing or out of order: activity = %d, title link = %d", activityTitleState, titleLinkState)
+	}
+	activityRule := css[activityTitleState:titleLinkState]
+	requireContains(t, activityRule, "display: none;")
+	requestOverlay := strings.Index(css[titleLinkState:], ".request-overlay {")
+	if requestOverlay == -1 {
+		t.Fatal("request overlay styles missing after title generation styles")
+	}
+	requireContains(t, css[titleLinkState:titleLinkState+requestOverlay],
+		".history-title-text {",
+		"display: none;",
+		".history-title-spinner {",
+		"display: inline-flex;",
+	)
+}
+
 func TestStaticStylesKeepWideTablesScrollable(t *testing.T) {
 	styles, err := fs.ReadFile(staticFiles, "static/styles.css")
 	if err != nil {
