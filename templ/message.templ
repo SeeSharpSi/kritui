@@ -79,6 +79,14 @@ func messageModelMeta(message llm.Message) string {
 	return strings.Join(parts, " · ")
 }
 
+func messageDurationLabel(message llm.Message) string {
+	duration := formatCompletionDuration(*message.DurationMS)
+	if message.TotalTokens != nil || message.Cost != nil {
+		return " · " + duration
+	}
+	return duration
+}
+
 func formatCompletionDuration(milliseconds int64) string {
 	if milliseconds < 1000 {
 		return "<1s"
@@ -146,10 +154,7 @@ templ MessageModelMeta(chatID string, message llm.Message) {
 		}
 	}
 	if message.DurationMS != nil {
-		if message.TotalTokens != nil || message.Cost != nil {
-			{ " · " }
-		}
-		<span class="message-duration">{ formatCompletionDuration(*message.DurationMS) }</span>
+		<span class="message-duration">{ messageDurationLabel(message) }</span>
 	}
 }
 
@@ -287,7 +292,7 @@ templ messageViews(chatID string, compaction *kritui_db.ChatCompaction, messages
 						if view.Message.Role == "assistant" {
 							<strong>{ view.Message.Model }</strong>
 							if meta := messageModelMeta(*view.Message); meta != "" {
-								<span class="message-meta">
+								<span class={ "message-meta", templ.KV("duration-only", view.Message.TotalTokens == nil && view.Message.Cost == nil) }>
 									{ " · " }
 									@MessageModelMeta(chatID, *view.Message)
 								</span>

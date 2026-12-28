@@ -503,6 +503,17 @@ func TestMessagesWithoutLastMessageBoundaryAvoidTopCompactionDivider(t *testing.
 	}
 }
 
+func TestMessagesHideDurationOnlyMetaWhenDisabled(t *testing.T) {
+	duration := int64(61000)
+	message := llm.Message{Role: "assistant", Model: "model", DurationMS: &duration}
+	var output bytes.Buffer
+	if err := Messages("42", message).Render(context.Background(), &output); err != nil {
+		t.Fatal(err)
+	}
+	markup := output.String()
+	requireMarkupContains(t, markup, `class="message-meta duration-only"`, `<span class="message-duration">1m 01s</span>`)
+}
+
 func TestMessagesRenderCompletionDuration(t *testing.T) {
 	tokens := 12
 	duration := int64(61000)
@@ -511,8 +522,12 @@ func TestMessagesRenderCompletionDuration(t *testing.T) {
 	if err := Messages("42", message).Render(context.Background(), &output); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(output.String(), `<span class="message-duration">1m 01s</span>`) {
+	if !strings.Contains(output.String(), `<span class="message-duration"> · 1m 01s</span>`) {
 		t.Errorf("duration markup missing: %s", output.String())
+	}
+	durationIndex := strings.Index(output.String(), `<span class="message-duration">`)
+	if durationIndex < 0 || strings.HasSuffix(strings.TrimSpace(output.String()[:durationIndex]), "·") {
+		t.Errorf("duration separator leaked outside hidden span: %s", output.String())
 	}
 	if got := messageMetaText(t, output.String()); !reflect.DeepEqual(got, []string{"12 tokens · 1m 01s"}) {
 		t.Errorf("visible meta = %v, want [12 tokens · 1m 01s]", got)
