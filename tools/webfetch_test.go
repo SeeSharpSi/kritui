@@ -18,6 +18,69 @@ func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) 
 	return f(request)
 }
 
+func fetchHTMLFixture(t *testing.T, body, options string) webFetchResponse {
+	t.Helper()
+	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		response := webResponse(request, http.StatusOK, body)
+		response.Header.Set("Content-Type", "text/html; charset=utf-8")
+		return response, nil
+	})}
+	args := json.RawMessage(`{"url":"https://example.com/reviews/heaters"` + options + `}`)
+	raw, err := (WebFetchTool{HTTPClient: client}).Execute(t.Context(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result webFetchResponse
+	if err := json.Unmarshal([]byte(raw), &result); err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func TestWebFetchArticle(t *testing.T) {
+	body := `<title>Heater lab results</title><meta name="author" content="Jane Smith">
+	<meta property="og:site_name" content="Lab News">
+	<meta property="article:published_time" content="2026-01-03T12:00:00Z">
+	<nav>` + strings.Repeat("Menu entry ", 900) + `</nav>
+	<article><h1>Heater lab results</h1><div class="cookie-banner">Accept cookies</div>
+	<p>Résumé: ` + strings.Repeat("We measured the temperature, power draw, and noise of each heater in the lab. ", 10) + `</p>
+	<h2>Measurements</h2><ul><li>Quiet mode</li><li>High power</li></ul>
+	<table><tr><th>Model</th><th>Noise</th></tr><tr><td>VH200</td><td>42 dB</td></tr></table>
+	<p>See <a href="/methods">test methods</a>.</p>
+	<div class="related-posts">Other stories</div></article><footer>Footer links</footer>`
+	got := fetchHTMLFixture(t, body, "")
+	if got.Title != "Heater lab results" || got.Author != "Jane Smith" || got.Site != "Lab News" || got.Published != "2026-01-03" {
+		t.Errorf("unexpected article metadata: %+v", got)
+	}
+	for _, want := range []string{"Résumé", "## Measurements", "- Quiet mode", "| VH200 | 42 dB |", "https://example.com/methods"} {
+		if !strings.Contains(got.Content, want) {
+			t.Errorf("missing %q in %s", want, got.Content)
+		}
+	}
+	for _, noise := range []string{"Menu entry", "Accept cookies", "Other stories", "Footer links"} {
+		if strings.Contains(got.Content, noise) {
+			t.Errorf("retained %q", noise)
+		}
+	}
+	page := fetchHTMLFixture(t, body, `,"offset":4,"limit":15`)
+	if page.Content != string([]rune(got.Content)[4:19]) || !page.Truncated || page.Total != len([]rune(got.Content)) || page.Author != got.Author {
+		t.Errorf("incorrect article page: %+v", page)
+	}
+}
+
+func TestWebFetchPreservesReferencePages(t *testing.T) {
+	for _, test := range []struct{ body, want string }{
+		{`<nav><a href="/api">API reference</a></nav>`, "API reference"},
+		{`<article>First entry</article><article>Second entry</article>`, "Second entry"},
+		{`<pre><code>go test ./...</code></pre>`, "go test ./..."},
+		{`<table><tr><th>Name</th></tr><tr><td colspan="99999999">Heat</td></tr></table>`, "| Heat |"},
+	} {
+		if got := fetchHTMLFixture(t, test.body, ""); !strings.Contains(got.Content, test.want) {
+			t.Errorf("want %q in %q", test.want, got.Content)
+		}
+	}
+}
+
 func TestWebFetchRequestAndRetryResults(t *testing.T) {
 	for _, test := range []struct {
 		name, result, wantError string

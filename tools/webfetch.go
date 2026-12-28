@@ -14,7 +14,13 @@ import (
 	"time"
 	"unicode/utf8"
 
-	htmltomarkdown "github.com/JohannesKaufmann/html-to-markdown/v2"
+	readability "codeberg.org/readeck/go-readability/v2"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/converter"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/base"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/commonmark"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/table"
+	"github.com/go-shiori/dom"
+	"golang.org/x/net/html"
 )
 
 const (
@@ -27,7 +33,7 @@ const (
 	webFetchAccept = "text/markdown;q=1.0, text/x-markdown;q=0.9, text/plain;q=0.8, text/html;q=0.7, */*;q=0.1"
 
 	webFetchDescription = `Fetches content from a specified URL and returns compact JSON.
-HTML pages are converted to markdown. Use offset and limit to page through long content.
+HTML pages are converted to Markdown, prioritizing article content and available source metadata. Use offset and limit to page through long content.
 The URL must be a fully formed HTTP or HTTPS URL. This tool is read-only and does not modify files.`
 	webFetchParameters = `{
   "type": "object",
@@ -143,24 +149,85 @@ func (t WebFetchTool) Execute(ctx context.Context, arguments json.RawMessage) (s
 		})
 	}
 
+	result := webFetchResponse{URL: params.url, Offset: params.offset, Limit: params.limit}
 	body := strings.ToValidUTF8(string(content), "\uFFFD")
-	if strings.Contains(strings.ToLower(contentType), "text/html") {
-		markdown, err := htmltomarkdown.ConvertString(body)
+	if mimeType == "text/html" || mimeType == "application/xhtml+xml" {
+		pageURL, _ := url.Parse(params.url)
+		if response.Request != nil && response.Request.URL != nil {
+			pageURL = response.Request.URL
+		}
+		body, err = webFetchMarkdown(body, pageURL, &result)
 		if err != nil {
 			return "", fmt.Errorf("webfetch: convert HTML to markdown: %w", err)
 		}
-		body = markdown
 	}
 
-	sliced, total := sliceRunes(body, params.offset, params.limit)
-	return encodeWebFetchResponse(webFetchResponse{
-		URL:       params.url,
-		Content:   sliced,
-		Offset:    params.offset,
-		Limit:     params.limit,
-		Total:     total,
-		Truncated: params.offset+utf8.RuneCountInString(sliced) < total,
-	})
+	result.Content, result.Total = sliceRunes(body, params.offset, params.limit)
+	result.Truncated = params.offset+utf8.RuneCountInString(result.Content) < result.Total
+	return encodeWebFetchResponse(result)
+}
+
+func webFetchMarkdown(body string, pageURL *url.URL, result *webFetchResponse) (string, error) {
+	doc, err := html.Parse(strings.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	// Markdown has no merged cells. Avoid expanding untrusted span counts.
+	for _, cell := range dom.QuerySelectorAll(doc, "[colspan], [rowspan]") {
+		dom.RemoveAttribute(cell, "colspan")
+		dom.RemoveAttribute(cell, "rowspan")
+	}
+	convert := func(node *html.Node) (string, error) {
+		conv := converter.NewConverter(converter.WithPlugins(
+			base.NewBasePlugin(), commonmark.NewCommonmarkPlugin(),
+			table.NewTablePlugin(table.WithCellPaddingBehavior(table.CellPaddingBehaviorMinimal),
+				table.WithNewlineBehavior(table.NewlineBehaviorPreserve)),
+		))
+		md, err := conv.ConvertNode(node, converter.WithDomain(pageURL.String()))
+		return string(md), err
+	}
+
+	// Index pages and short reference pages often depend on their links and lists.
+	articles := dom.QuerySelectorAll(doc, "article")
+	if len(articles) > 1 || (len(articles) == 0 && !readability.CheckDocument(doc)) {
+		return convert(doc)
+	}
+	const boilerplate = `nav, [role="navigation"], .cookie-banner, #cookie-banner,
+		.cookie-consent, #onetrust-banner-sdk, .related-posts, .related-articles,
+		.related-articles-block, .related-links, .recirc-feed`
+	for _, node := range dom.QuerySelectorAll(doc, boilerplate) {
+		node.Parent.RemoveChild(node)
+	}
+	parser := readability.NewParser()
+	parser.MaxElemsToParse = 30000
+	article, err := parser.ParseDocument(doc, pageURL)
+	if err != nil || article.Node == nil {
+		return convert(doc)
+	}
+	main := article.Node
+	// Readability sometimes drops short sections or data tables as boilerplate.
+	if len(articles) == 1 {
+		original := articles[0]
+		for _, selector := range []string{"table", "pre", "ol, ul"} {
+			if dom.QuerySelector(original, selector) != nil && dom.QuerySelector(main, selector) == nil {
+				main = original
+				break
+			}
+		}
+	} else if utf8.RuneCountInString(strings.TrimSpace(dom.TextContent(main))) < parser.CharThresholds {
+		return convert(doc)
+	}
+	md, err := convert(main)
+	if err != nil || strings.TrimSpace(md) == "" {
+		return convert(doc)
+	}
+	result.Title, _ = sliceRunes(article.Title(), 0, 512)
+	result.Author, _ = sliceRunes(article.Byline(), 0, 256)
+	result.Site, _ = sliceRunes(article.SiteName(), 0, 256)
+	if published, err := article.PublishedTime(); err == nil {
+		result.Published = published.Format(time.DateOnly)
+	}
+	return md, nil
 }
 
 const webFetchBrowserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
@@ -174,6 +241,10 @@ type webFetchArguments struct {
 
 type webFetchResponse struct {
 	URL       string `json:"url"`
+	Title     string `json:"title,omitempty"`
+	Author    string `json:"author,omitempty"`
+	Site      string `json:"site,omitempty"`
+	Published string `json:"published,omitempty"`
 	Content   string `json:"content"`
 	Offset    int    `json:"offset"`
 	Limit     int    `json:"limit"`
