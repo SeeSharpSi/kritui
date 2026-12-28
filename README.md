@@ -1,6 +1,29 @@
 # Kritui
 
+<p align="center">
+  <img src="docs/kritui-demo.gif" alt="Kritui demo: streaming a chat response, opening model selection, and toggling a provider model" width="900">
+</p>
+
 Server-rendered, multiuser LLM chat UI built with Go, templ, htmx, and SQLite. It sends conversation history to OpenAI-compatible Responses, Anthropic Messages, or Chat Completions endpoints and persists chats in `data.db`.
+
+## Highlights
+
+- Multi-provider chat across Responses, Anthropic Messages, and Chat Completions endpoints, with per-model protocol fallback
+- Account isolation with AES-256-GCM encrypted chat history, settings, attachments, provider credentials, and tool secrets
+- Automatic context compaction, thinking levels, prompt appends, MCP servers, Git branch inspection, web search, and web fetch tools
+- Server-rendered Go, templ, htmx, and SQLite UI, plus a self-contained Docker image bundling SearXNG
+
+## Contents
+
+- [Run](#run)
+- [Accounts](#accounts)
+- [Data encryption](#data-encryption)
+- [Attachments](#attachments)
+- [Docker](#docker)
+- [Container Publishing](#container-publishing)
+- [Development](#development)
+- [Verify](#verify)
+- [Structure](#structure)
 
 ## Run
 
@@ -27,7 +50,7 @@ set -a; . ./.env; set +a
 export KRITUI_SECURE_COOKIES=false
 ```
 
-The server reads environment variables directly and does not load `.env` itself. When `LLM_KEY` and `LLM_ENDPOINT` are both set, they appear as a read-only Environment provider alongside account providers. Otherwise add one or more providers in Settings, each with a name, full endpoint URL, and API key. Model pickers combine every provider's models and label each model with its provider. `LLM_MODEL` remains a deployment-wide fallback for the default model.
+The server reads environment variables directly and does not load `.env` itself. When `LLM_KEY` and `LLM_ENDPOINT` are both set, they appear as a read-only Environment provider alongside account providers. Otherwise add one or more providers in Settings, each with a name, full endpoint URL, and API key. Model pickers combine each provider's enabled models and label each model with its provider. Provider cards in Settings include an expandable Models section for toggling individual models off and on. `LLM_MODEL` remains a deployment-wide fallback for the default model.
 
 Each provider endpoint must be a full `/responses`, `/chat/messages`, or `/chat/completions` URL. Kritui starts with that protocol for an unknown model. On HTTP 500, it tries the remaining protocols and stores the successful per-model preference for the account. `SEARXNG_URL` configures the server used by the optional `websearch` tool. The SearXNG instance must have the JSON response format enabled.
 
