@@ -1646,6 +1646,8 @@ func TestMessageCompletionFinishesWhileTitleRequestBlocked(t *testing.T) {
 	var titleOnce sync.Once
 	titleGate := newInboxTestGate()
 	defer titleGate.releaseNow()
+	mainGate := newInboxTestGate()
+	defer mainGate.releaseNow()
 	provider := newInboxTestProvider(t, func(_ int, request inboxTestProviderRequest, r *http.Request, w http.ResponseWriter) {
 		if request.Model == titleModel {
 			titleOnce.Do(func() { close(titleStarted) })
@@ -1653,6 +1655,7 @@ func TestMessageCompletionFinishesWhileTitleRequestBlocked(t *testing.T) {
 			inboxTestWriteFinal(w, "Generated title")
 			return
 		}
+		mainGate.wait(r)
 		inboxTestWriteFinal(w, "Completed answer.")
 	})
 	inboxTestUseProvider(t, provider, mainModel)
@@ -1677,6 +1680,7 @@ func TestMessageCompletionFinishesWhileTitleRequestBlocked(t *testing.T) {
 	waitForTestSignal(t, titleStarted, "blocked title provider request")
 
 	inboxTestStartCompletion(t, completion, chatID, requestID, mainModel)
+	mainGate.releaseNow()
 	terminal := waitForCompletionResult(t, toolCalls, requestID)
 	requireContains(t, terminal, "Completed answer.")
 	requireNotContains(t, terminal, "Generated title", `hx-target="#history-entries"`, "completion-error")
