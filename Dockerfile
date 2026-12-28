@@ -32,7 +32,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     && go vet ./... \
     && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/kritui .
 
-FROM searxng/searxng:2026.8.3-aa059419f
+FROM searxng/searxng:2026.12.26-34c191342
 
 ARG VCS_REF=unknown
 
@@ -80,7 +80,7 @@ use_default_settings:
     keep_only:
       - bing
       - keenable
-      - mojeek
+      - mwmbl
 
 search:
   max_page: 0
@@ -102,11 +102,14 @@ server:
 
 engines:
   - name: bing
+    weight: 0.25
     disabled: false
   - name: keenable
+    weight: 3.0
     disabled: false
     inactive: false
-  - name: mojeek
+  - name: mwmbl
+    weight: 1.0
     disabled: false
 
 outgoing:
