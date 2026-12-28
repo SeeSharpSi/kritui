@@ -654,6 +654,7 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 		CurrentTime:    time.Now(),
 		ClientLocation: clientLocation(clientTimezone),
 		PDFLinks:       pdfPromptLinks(request.chatID, messages),
+		ImageLinks:     imageGenerationPromptLinks(request.selected, request.chatID, messages),
 	}, conversationMessages...)
 	if err != nil {
 		log.Printf("configure conversation: %v", err)
@@ -855,6 +856,7 @@ func runMessageCompletionTurn(ctx context.Context, database *sql.DB, request mes
 				CurrentTime:    time.Now(),
 				ClientLocation: clientLocation(clientTimezone),
 				PDFLinks:       pdfPromptLinks(request.chatID, snapshot.Messages),
+				ImageLinks:     imageGenerationPromptLinks(request.selected, request.chatID, snapshot.Messages),
 			}
 		}
 		return input, nil
@@ -1580,6 +1582,37 @@ func pdfPromptLinks(chatID int64, messages []llm.Message) []llm.PDFLink {
 		}
 		for index, attachment := range message.Attachments {
 			if attachment.MediaType != "application/pdf" {
+				continue
+			}
+			links = append(links, llm.PDFLink{
+				Filename: attachment.Filename,
+				URL:      templates.MessageAttachmentURL(chat, message.ID, index),
+			})
+		}
+	}
+	return links
+}
+
+// imageGenerationPromptLinks exposes image attachments only when the request
+// can invoke imagegen, avoiding extra prompt tokens for other chats.
+func imageGenerationPromptLinks(selected *tools.Registry, chatID int64, messages []llm.Message) []llm.PDFLink {
+	if selected == nil || !selected.HasCapability(tools.ImageGenerationToolName) {
+		return nil
+	}
+	return imagePromptLinks(chatID, messages)
+}
+
+// imagePromptLinks lists image attachments in the active conversation so the
+// model can pass them to the optional imagegen tool as reference images.
+func imagePromptLinks(chatID int64, messages []llm.Message) []llm.PDFLink {
+	chat := strconv.FormatInt(chatID, 10)
+	var links []llm.PDFLink
+	for _, message := range messages {
+		if message.Role != "user" || message.ID <= 0 {
+			continue
+		}
+		for index, attachment := range message.Attachments {
+			if !strings.HasPrefix(attachment.MediaType, "image/") {
 				continue
 			}
 			links = append(links, llm.PDFLink{

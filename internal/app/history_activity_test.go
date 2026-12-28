@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestHistoryShowsActiveCompletionSpinner(t *testing.T) {
+func TestHistoryShowsActiveCompletionBackground(t *testing.T) {
 	database := openTestDatabase(t)
 	busyChat := seedChat(t, database, "Busy chat", nil, nil)
 	idleChat := seedChat(t, database, "Idle chat", nil, nil)
@@ -34,12 +34,15 @@ func TestHistoryShowsActiveCompletionSpinner(t *testing.T) {
 		fmt.Sprintf(`id="history-activity-%d"`, busyChat),
 		`data-active="true"`,
 		`aria-label="Processing prompt"`,
-		`class="braille-spinner"`,
+		`class="history-activity-dither"`,
 		fmt.Sprintf(`id="history-activity-%d"`, idleChat),
 		`data-active="false"`,
 	)
 	if count := strings.Count(body, `data-active="true"`); count != 1 {
 		t.Errorf("active indicator count = %d, want 1", count)
+	}
+	if count := strings.Count(body, `class="history-activity-dither"`); count != 1 {
+		t.Errorf("active background count = %d, want 1", count)
 	}
 
 	store.finish(requestID, "")
@@ -58,7 +61,7 @@ func TestHistoryShowsActiveCompletionSpinner(t *testing.T) {
 		`data-active="false"`,
 		`hx-swap-oob="outerHTML"`,
 	)
-	requireNotContains(t, pollBody, `Processing prompt`)
+	requireNotContains(t, pollBody, `Processing prompt`, `history-activity-dither`)
 	if count := strings.Count(pollBody, `id="history-activity-`); count != 2 {
 		t.Errorf("activity update count = %d, want 2 unique chats", count)
 	}

@@ -7,20 +7,22 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
 	kritui_db "seesharpsi/kritui/db"
+	"seesharpsi/kritui/templ"
 	"seesharpsi/kritui/tools"
 )
 
-func imageGenerationEndpoint(providerEndpoint string) (string, error) {
+func imageGenerationEndpoints(providerEndpoint string) (generation, edit string, err error) {
 	parsed, err := url.Parse(strings.TrimSpace(providerEndpoint))
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return "", fmt.Errorf("image generation endpoint must be an absolute HTTP or HTTPS URL")
+		return "", "", fmt.Errorf("image generation endpoint must be an absolute HTTP or HTTPS URL")
 	}
 	if parsed.Fragment != "" {
-		return "", fmt.Errorf("image generation endpoint must not contain a fragment")
+		return "", "", fmt.Errorf("image generation endpoint must not contain a fragment")
 	}
 	path := strings.TrimRight(parsed.Path, "/")
 	for _, suffix := range []string{"/chat/completions", "/chat/messages", "/responses", "/messages"} {
@@ -29,9 +31,51 @@ func imageGenerationEndpoint(providerEndpoint string) (string, error) {
 			break
 		}
 	}
-	parsed.Path = strings.TrimRight(path, "/") + "/images/generations"
+	base := strings.TrimRight(path, "/")
+	parsed.Path = base + "/images/generations"
 	parsed.RawPath = ""
-	return parsed.String(), nil
+	generation = parsed.String()
+	parsed.Path = base + "/images/edits"
+	edit = parsed.String()
+	return generation, edit, nil
+}
+
+var (
+	imagegenAttachmentReference = regexp.MustCompile(`^/chats/([1-9][0-9]*)/messages/([1-9][0-9]*)/attachments/([0-9]+)$`)
+	imagegenGeneratedReference  = regexp.MustCompile(`^/chats/([1-9][0-9]*)/generated-images/([1-9][0-9]*)$`)
+)
+
+func loadImagegenInput(ctx context.Context, database *sql.DB, chatID int64, reference string) (tools.GeneratedImage, error) {
+	reference = strings.TrimSpace(reference)
+	if matches := imagegenAttachmentReference.FindStringSubmatch(reference); matches != nil {
+		referenceChatID, _ := strconv.ParseInt(matches[1], 10, 64)
+		if referenceChatID != chatID {
+			return tools.GeneratedImage{}, fmt.Errorf("attachment is not in this chat")
+		}
+		messageID, _ := strconv.ParseInt(matches[2], 10, 64)
+		position, _ := strconv.Atoi(matches[3])
+		attachment, err := kritui_db.GetMessageAttachment(ctx, database, chatID, messageID, position)
+		if err != nil {
+			return tools.GeneratedImage{}, err
+		}
+		if !strings.HasPrefix(attachment.MediaType, "image/") {
+			return tools.GeneratedImage{}, fmt.Errorf("attachment %q is not an image", attachment.Filename)
+		}
+		return tools.GeneratedImage{Data: attachment.Data, MediaType: attachment.MediaType, Width: attachment.Width, Height: attachment.Height}, nil
+	}
+	if matches := imagegenGeneratedReference.FindStringSubmatch(reference); matches != nil {
+		referenceChatID, _ := strconv.ParseInt(matches[1], 10, 64)
+		if referenceChatID != chatID {
+			return tools.GeneratedImage{}, fmt.Errorf("generated image is not in this chat")
+		}
+		imageID, _ := strconv.ParseInt(matches[2], 10, 64)
+		image, err := kritui_db.GetGeneratedImage(ctx, database, chatID, imageID)
+		if err != nil {
+			return tools.GeneratedImage{}, err
+		}
+		return tools.GeneratedImage{Data: image.Data, MediaType: image.MediaType, Width: image.Width, Height: image.Height}, nil
+	}
+	return tools.GeneratedImage{}, fmt.Errorf("unsupported attachment URL")
 }
 
 func newImageGenerationTool(ctx context.Context, database *sql.DB, settings kritui_db.ImageGenerationSettings, chatID int64) (*tools.ImageGenerationTool, error) {
@@ -43,20 +87,27 @@ func newImageGenerationTool(ctx context.Context, database *sql.DB, settings krit
 	if err != nil {
 		return nil, fmt.Errorf("resolve image generation provider: %w", err)
 	}
-	endpoint, err := imageGenerationEndpoint(provider.Endpoint)
+	endpoint, editEndpoint, err := imageGenerationEndpoints(provider.Endpoint)
 	if err != nil {
 		return nil, err
 	}
 	return &tools.ImageGenerationTool{
-		Endpoint: endpoint,
-		APIKey:   provider.APIKey,
-		Model:    model,
-		SaveImage: func(saveContext context.Context, image tools.GeneratedImage) error {
+		Endpoint:     endpoint,
+		EditEndpoint: editEndpoint,
+		APIKey:       provider.APIKey,
+		Model:        model,
+		LoadImage: func(loadContext context.Context, reference string) (tools.GeneratedImage, error) {
+			return loadImagegenInput(loadContext, database, chatID, reference)
+		},
+		SaveImage: func(saveContext context.Context, image tools.GeneratedImage) (string, error) {
 			if chatID <= 0 {
-				return fmt.Errorf("image generation requires a chat")
+				return "", fmt.Errorf("image generation requires a chat")
 			}
-			_, err := kritui_db.SaveGeneratedImage(saveContext, database, chatID, tools.ToolCallID(saveContext), image.MediaType, image.Width, image.Height, image.Data)
-			return err
+			id, err := kritui_db.SaveGeneratedImage(saveContext, database, chatID, tools.ToolCallID(saveContext), image.MediaType, image.Width, image.Height, image.Data)
+			if err != nil {
+				return "", err
+			}
+			return templates.GeneratedImageURL(strconv.FormatInt(chatID, 10), id), nil
 		},
 	}, nil
 }

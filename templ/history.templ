@@ -360,7 +360,7 @@ templ HistoryActivity(chatID int64, active bool, outOfBand ...bool) {
 		}
 	>
 		if active {
-			<span class="braille-spinner" aria-hidden="true"></span>
+			<canvas class="history-activity-dither" aria-hidden="true"></canvas>
 		}
 	</span>
 }

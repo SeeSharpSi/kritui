@@ -38,6 +38,7 @@ type PromptContext struct {
 	CurrentTime    time.Time
 	ClientLocation *time.Location
 	PDFLinks       []PDFLink
+	ImageLinks     []PDFLink
 }
 
 // systemPromptBase returns the account's custom base byte-for-byte, or the
@@ -69,19 +70,31 @@ func systemPromptWithContext(promptContext PromptContext) string {
 			promptContext.ClientLocation.String(),
 		)
 	}
-	if len(promptContext.PDFLinks) == 0 {
+	if len(promptContext.PDFLinks) == 0 && len(promptContext.ImageLinks) == 0 {
 		return prompt
 	}
 
 	var builder strings.Builder
 	builder.WriteString(prompt)
-	builder.WriteString("\n\n## PDF attachments")
-	for _, link := range promptContext.PDFLinks {
-		filename := strings.TrimSpace(link.Filename)
-		if filename == "" {
-			filename = "Attached PDF"
+	for _, section := range []struct {
+		title       string
+		defaultName string
+		links       []PDFLink
+	}{
+		{title: "PDF attachments", defaultName: "Attached PDF", links: promptContext.PDFLinks},
+		{title: "Image attachments", defaultName: "Attached image", links: promptContext.ImageLinks},
+	} {
+		if len(section.links) == 0 {
+			continue
 		}
-		fmt.Fprintf(&builder, "\n- Filename: %q; URL: %s", filename, link.URL)
+		builder.WriteString("\n\n## " + section.title)
+		for _, link := range section.links {
+			filename := strings.TrimSpace(link.Filename)
+			if filename == "" {
+				filename = section.defaultName
+			}
+			fmt.Fprintf(&builder, "\n- Filename: %q; URL: %s", filename, link.URL)
+		}
 	}
 	return builder.String()
 }

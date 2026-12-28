@@ -26,13 +26,29 @@ type imageGenerationTestProvider struct {
 	mu           sync.Mutex
 	chatCalls    int
 	imageCalls   int
+	editCalls    int
 	toolsSeen    [][]string
 	toolResult   string
+	systemPrompt string
+	toolArgs     string
 	imageRequest struct {
 		Model  string
 		Prompt string
 	}
+	editRequest struct {
+		Model       string
+		Prompt      string
+		Filename    string
+		ContentType string
+		Image       []byte
+	}
 	imageData []byte
+}
+
+func (p *imageGenerationTestProvider) setToolArgs(args string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.toolArgs = args
 }
 
 func newImageGenerationTestProvider(t *testing.T, models []string) *imageGenerationTestProvider {
@@ -63,6 +79,28 @@ func newImageGenerationTestProvider(t *testing.T, models []string) *imageGenerat
 			provider.mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"data":[{"b64_json":"`+base64.StdEncoding.EncodeToString(provider.imageData)+`"}]}`)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/images/edits"):
+			if err := r.ParseMultipartForm(20 << 20); err != nil {
+				http.Error(w, "bad edit request", http.StatusBadRequest)
+				return
+			}
+			file, header, err := r.FormFile("image")
+			if err != nil {
+				http.Error(w, "missing edit image", http.StatusBadRequest)
+				return
+			}
+			data, _ := io.ReadAll(file)
+			file.Close()
+			provider.mu.Lock()
+			provider.editCalls++
+			provider.editRequest.Model = r.FormValue("model")
+			provider.editRequest.Prompt = r.FormValue("prompt")
+			provider.editRequest.Filename = header.Filename
+			provider.editRequest.ContentType = header.Header.Get("Content-Type")
+			provider.editRequest.Image = append([]byte(nil), data...)
+			provider.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"data":[{"b64_json":"`+base64.StdEncoding.EncodeToString(provider.imageData)+`"}]}`)
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/chat/completions"):
 			var payload struct {
 				Messages []json.RawMessage `json:"messages"`
@@ -82,25 +120,37 @@ func newImageGenerationTestProvider(t *testing.T, models []string) *imageGenerat
 			}
 			for _, raw := range payload.Messages {
 				var message llm.Message
-				if json.Unmarshal(raw, &message) == nil && message.Role == "tool" {
-					provider.mu.Lock()
-					provider.toolResult = message.Content
-					provider.mu.Unlock()
+				if json.Unmarshal(raw, &message) == nil {
+					switch message.Role {
+					case "system":
+						provider.mu.Lock()
+						provider.systemPrompt = message.Content
+						provider.mu.Unlock()
+					case "tool":
+						provider.mu.Lock()
+						provider.toolResult = message.Content
+						provider.mu.Unlock()
+					}
 				}
 			}
 			provider.mu.Lock()
 			provider.chatCalls++
 			call := provider.chatCalls
+			toolArgs := provider.toolArgs
+			if toolArgs == "" {
+				toolArgs = `{"prompt":"a red fox"}`
+			}
 			provider.toolsSeen = append(provider.toolsSeen, names)
 			provider.mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			if call == 1 {
-				_, _ = io.WriteString(w, `{
+				encodedArgs, _ := json.Marshal(toolArgs)
+				_, _ = fmt.Fprintf(w, `{
 					"model":"chat-model",
 					"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":"","tool_calls":[{
-						"id":"call-image-1","type":"function","function":{"name":"imagegen","arguments":"{\"prompt\":\"a red fox\"}"}
+						"id":"call-image-1","type":"function","function":{"name":"imagegen","arguments":%s}
 					}]}}]
-				}`)
+				}`, encodedArgs)
 				return
 			}
 			_, _ = io.WriteString(w, `{
@@ -291,6 +341,70 @@ func TestImageGenerationToolRunsEndToEndAndServesImage(t *testing.T) {
 	generatedImageHandler(database)(imageResponse, request)
 	if imageResponse.Code != http.StatusOK || imageResponse.Header().Get("Content-Type") != "image/png" || !bytes.Equal(imageResponse.Body.Bytes(), provider.imageData) {
 		t.Fatalf("generated image response = status %d type %q bytes %d", imageResponse.Code, imageResponse.Header().Get("Content-Type"), imageResponse.Body.Len())
+	}
+}
+
+func TestImageGenerationToolEditsChatImageAttachment(t *testing.T) {
+	database := openTestDatabase(t)
+	provider := newImageGenerationTestProvider(t, []string{"chat-model", "image-model"})
+	ctx := context.Background()
+	ids, err := kritui_db.SaveProviders(ctx, database, []kritui_db.ProviderDraft{{
+		Name: "Images", Endpoint: provider.server.URL + "/v1/chat/completions", APIKeyChange: kritui_db.LLMReplaceAPIKey, APIKeyValue: "test-key",
+	}})
+	if err != nil {
+		t.Fatalf("SaveProviders() error: %v", err)
+	}
+	providerID := ids[0]
+	if err := kritui_db.SaveSettings(ctx, database, kritui_db.SettingsUpdate{
+		Model:             "chat-model",
+		MaxToolRounds:     16,
+		DefaultProviderID: &providerID,
+		ImageGeneration:   &kritui_db.ImageGenerationSettingsUpdate{Model: "image-model", ProviderID: providerID},
+	}); err != nil {
+		t.Fatalf("SaveSettings() error: %v", err)
+	}
+	chatID := seedChat(t, database, "", []string{tools.ImageGenerationToolName}, nil)
+	sourceImage := testImageBytes(t, "png", 6, 4)
+	messageID, err := kritui_db.InsertMessage(ctx, database, chatID, 0, llm.Message{
+		Role:    "user",
+		Content: "Make the image blue.",
+		Attachments: []llm.UserAttachment{{
+			Filename: "apple.png", MediaType: "image/png", Width: 6, Height: 4, Data: sourceImage,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("InsertMessage() error: %v", err)
+	}
+	attachmentURL := fmt.Sprintf("/chats/%d/messages/%d/attachments/0", chatID, messageID)
+	args, _ := json.Marshal(map[string]string{"prompt": "Make the image blue", "image": attachmentURL})
+	provider.setToolArgs(string(args))
+	toolCalls := newToolCallStore()
+	requestID := newToolCallRequest(t, toolCalls, chatID)
+	form := url.Values{
+		"model":   {fmt.Sprintf("%d/chat-model", providerID)},
+		"tool":    {tools.ImageGenerationToolName},
+		"request": {requestID},
+	}
+	response := completeForm(t, messageCompletionHandler(database, newTestToolRegistry(t), toolCalls, nil), toolCalls,
+		"/messages/complete?chat="+strconv.FormatInt(chatID, 10), form)
+	if response.Code != http.StatusOK {
+		t.Fatalf("completion status = %d: %s", response.Code, response.Body.String())
+	}
+	body := response.Body.String()
+	requireContains(t, body, "Here is your fox.", `class="message-generated-images"`, `src="/chats/`+strconv.FormatInt(chatID, 10)+`/generated-images/1"`)
+	provider.mu.Lock()
+	editCalls, editRequest, systemPrompt := provider.editCalls, provider.editRequest, provider.systemPrompt
+	provider.mu.Unlock()
+	if editCalls != 1 {
+		t.Fatalf("edit calls = %d, want 1", editCalls)
+	}
+	if editRequest.Model != "image-model" || editRequest.Prompt != "Make the image blue" || editRequest.Filename != "input.png" || editRequest.ContentType != "image/png" || !bytes.Equal(editRequest.Image, sourceImage) {
+		t.Fatalf("edit request = %#v", editRequest)
+	}
+	for _, want := range []string{"## Image attachments", `Filename: "apple.png"`, attachmentURL} {
+		if !strings.Contains(systemPrompt, want) {
+			t.Errorf("system prompt missing %q: %s", want, systemPrompt)
+		}
 	}
 }
 

@@ -1262,6 +1262,7 @@ main {
 
             .history-entry {
                 position: relative;
+                isolation: isolate;
                 min-width: 0;
                 max-width: 100%;
                 flex: 1;
@@ -1289,26 +1290,40 @@ main {
                     background: var(--color-surface-muted);
                 }
 
+                &:has(.history-activity[data-active="true"]) {
+                    border-color: color-mix(in srgb, var(--color-accent) 42%, var(--color-border));
+                    background: color-mix(in srgb, var(--color-accent) 7%, var(--color-surface));
+
+                    &:hover,
+                    &:focus-within {
+                        border-color: var(--color-accent);
+                        background: color-mix(in srgb, var(--color-accent) 9%, var(--color-surface-muted));
+                    }
+
+                    &.current {
+                        background: color-mix(in srgb, var(--color-accent) 7%, var(--color-surface-muted));
+                    }
+                }
+
                 .history-activity {
                     position: absolute;
-                    top: 50%;
-                    left: .2rem;
+                    inset: 0;
+                    z-index: -1;
                     display: none;
-                    width: .8rem;
-                    height: 1.25rem;
-                    place-items: center;
-                    color: var(--color-text-muted);
-                    transform: translateY(-50%);
+                    overflow: hidden;
+                    color: var(--color-accent);
                     pointer-events: none;
                 }
 
                 .history-activity[data-active="true"] {
-                    display: grid;
+                    display: block;
                 }
 
-                .history-activity .braille-spinner {
-                    font-size: 13px;
-                    line-height: 1;
+                .history-activity-dither {
+                    display: block;
+                    width: 100%;
+                    height: 100%;
+                    image-rendering: pixelated;
                 }
 
                 .history-meta {
@@ -3567,6 +3582,11 @@ main {
         margin-top: -1.666667rem;
     }
 
+    main .chat .message-generated-images .generated-image {
+        max-width: 100%;
+        max-height: 70dvh;
+    }
+
 }
 
 .share-dialog {
@@ -4139,6 +4159,11 @@ main {
 
 body:has(#chat-title-request.htmx-request) #history-entries .history-entry.current .history-activity {
     display: none;
+}
+
+body:has(#chat-title-request.htmx-request) #history-entries .history-entry.current:has(.history-activity[data-active="true"]) {
+    border-color: var(--color-border);
+    background: var(--color-surface-muted);
 }
 
 body:has(#chat-title-request.htmx-request) #history-entries .history-entry.current .history-title-link {
@@ -4753,9 +4778,15 @@ html[data-show-completion-time="true"] .message-meta.duration-only {
 }
 
 .message-generated-images {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
     gap: .5rem;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    flex: 0 0 auto;
+    box-sizing: border-box;
     margin: 0 0 16px;
 }
 
@@ -4764,7 +4795,8 @@ html[data-show-completion-time="true"] .message-meta.duration-only {
     width: auto;
     height: auto;
     max-width: min(100%, 26rem);
-    max-height: 26rem;
+    max-height: min(26rem, 70dvh);
+    object-fit: contain;
     box-sizing: border-box;
     border: 1px solid var(--color-border);
     background: var(--color-surface);

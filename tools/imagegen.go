@@ -12,7 +12,9 @@ import (
 	_ "image/png"
 	"io"
 	"mime"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"strings"
 	"time"
@@ -30,14 +32,19 @@ const (
 	imageGenerationMaxImageBytes = 20 << 20
 	imageGenerationMaxResponse   = 30 << 20
 
-	imageGenerationDescription = `Generate an image from a text prompt using the configured image generation model.
-Use this tool when the user asks for an image, illustration, icon, diagram, or other visual asset.`
+	imageGenerationDescription = `Generate or edit an image from a text prompt using the configured image generation model.
+Provide an optional input image as an HTTP(S) URL, data URL, or chat attachment URL from the Image attachments section of the system context.
+Use this tool when the user asks for an image, image edit, illustration, icon, diagram, or other visual asset.`
 	imageGenerationParameters = `{
   "type": "object",
   "properties": {
     "prompt": {
       "type": "string",
-      "description": "Detailed description of the image to generate"
+      "description": "Detailed description of the image to generate or the edit to apply"
+    },
+    "image": {
+      "type": "string",
+      "description": "Optional input image to edit or use as a reference: an HTTP(S) URL, data:image/... URL, or /chats/... attachment or generated-image URL from the conversation"
     }
   },
   "required": ["prompt"],
@@ -55,13 +62,15 @@ type GeneratedImage struct {
 }
 
 // ImageGenerationTool calls an OpenAI-compatible image generation endpoint and
-// passes the validated image bytes to SaveImage.
+// passes validated image bytes to SaveImage.
 type ImageGenerationTool struct {
-	Endpoint   string
-	APIKey     string
-	Model      string
-	HTTPClient *http.Client
-	SaveImage  func(context.Context, GeneratedImage) error
+	Endpoint     string
+	EditEndpoint string
+	APIKey       string
+	Model        string
+	HTTPClient   *http.Client
+	LoadImage    func(context.Context, string) (GeneratedImage, error)
+	SaveImage    func(context.Context, GeneratedImage) (string, error)
 }
 
 // Definition describes imagegen to an LLM.
@@ -73,10 +82,10 @@ func (ImageGenerationTool) Definition() Definition {
 	}
 }
 
-// Execute validates arguments, generates one image, and persists it through
-// SaveImage. It never returns image bytes to the model.
+// Execute validates arguments, generates or edits one image, and persists it
+// through SaveImage. It never returns image bytes to the model.
 func (t ImageGenerationTool) Execute(ctx context.Context, arguments json.RawMessage) (string, error) {
-	prompt, err := parseImageGenerationArguments(arguments)
+	params, err := parseImageGenerationArguments(arguments)
 	if err != nil {
 		return "", err
 	}
@@ -94,23 +103,17 @@ func (t ImageGenerationTool) Execute(ctx context.Context, arguments json.RawMess
 		client = http.DefaultClient
 	}
 
-	payload, err := json.Marshal(struct {
-		Model  string `json:"model"`
-		Prompt string `json:"prompt"`
-		N      int    `json:"n"`
-	}{Model: t.Model, Prompt: prompt, N: 1})
-	if err != nil {
-		return "", fmt.Errorf("imagegen: encode request: %w", err)
+	var input *GeneratedImage
+	if params.image != "" {
+		loaded, err := t.loadInputImage(requestContext, client, params.image)
+		if err != nil {
+			return "", err
+		}
+		input = &loaded
 	}
-	request, err := http.NewRequestWithContext(requestContext, http.MethodPost, t.Endpoint, bytes.NewReader(payload))
+	request, err := t.buildRequest(requestContext, params.prompt, input)
 	if err != nil {
-		return "", fmt.Errorf("imagegen: create request: %w", err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Accept", "application/json")
-	request.Header.Set("User-Agent", "kritui/1.0")
-	if strings.TrimSpace(t.APIKey) != "" {
-		request.Header.Set("Authorization", "Bearer "+t.APIKey)
+		return "", err
 	}
 	response, err := client.Do(request)
 	if err != nil {
@@ -135,6 +138,156 @@ func (t ImageGenerationTool) Execute(ctx context.Context, arguments json.RawMess
 	if len(body) > imageGenerationMaxResponse {
 		return "", errors.New("imagegen: response too large")
 	}
+	imageResult, err := decodeImageGenerationResponse(requestContext, client, body)
+	if err != nil {
+		return "", err
+	}
+	imageURL, err := t.SaveImage(ctx, imageResult)
+	if err != nil {
+		return "", fmt.Errorf("imagegen: save image: %w", err)
+	}
+	action := "generated"
+	if input != nil {
+		action = "edited"
+	}
+	if strings.TrimSpace(imageURL) != "" {
+		return fmt.Sprintf("Image %s successfully with %s and displayed in the chat. Image URL: %s. Pass this URL as the image argument to edit or reference it later. Briefly describe the image for the user without repeating the prompt verbatim.", action, t.Model, imageURL), nil
+	}
+	return fmt.Sprintf("Image %s successfully with %s and displayed in the chat. Briefly describe the image for the user without repeating the prompt verbatim.", action, t.Model), nil
+}
+
+func (t ImageGenerationTool) loadInputImage(ctx context.Context, client *http.Client, reference string) (GeneratedImage, error) {
+	reference = strings.TrimSpace(reference)
+	if strings.HasPrefix(strings.ToLower(reference), "data:") {
+		return decodeImageDataURL(reference)
+	}
+	parsed, err := url.Parse(reference)
+	if err != nil {
+		return GeneratedImage{}, errors.New("imagegen: invalid input image reference")
+	}
+	if parsed.Scheme == "http" || parsed.Scheme == "https" {
+		data, err := fetchImageBytes(ctx, client, reference)
+		if err != nil {
+			return GeneratedImage{}, err
+		}
+		return inspectGeneratedImage(data)
+	}
+	if parsed.Scheme == "" && strings.HasPrefix(parsed.Path, "/") && t.LoadImage != nil {
+		image, err := t.LoadImage(ctx, reference)
+		if err != nil {
+			return GeneratedImage{}, fmt.Errorf("imagegen: load input image: %w", err)
+		}
+		return inspectGeneratedImage(image.Data)
+	}
+	return GeneratedImage{}, errors.New("imagegen: input image must be an HTTP(S) URL, data URL, or conversation attachment URL")
+}
+
+func (t ImageGenerationTool) buildRequest(ctx context.Context, prompt string, input *GeneratedImage) (*http.Request, error) {
+	if input == nil {
+		payload, err := json.Marshal(struct {
+			Model  string `json:"model"`
+			Prompt string `json:"prompt"`
+			N      int    `json:"n"`
+		}{Model: t.Model, Prompt: prompt, N: 1})
+		if err != nil {
+			return nil, fmt.Errorf("imagegen: encode request: %w", err)
+		}
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, t.Endpoint, bytes.NewReader(payload))
+		if err != nil {
+			return nil, fmt.Errorf("imagegen: create request: %w", err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		return t.applyHeaders(request), nil
+	}
+
+	editEndpoint := strings.TrimSpace(t.EditEndpoint)
+	if editEndpoint == "" {
+		var err error
+		editEndpoint, err = deriveImageEditEndpoint(t.Endpoint)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	for name, value := range map[string]string{"model": t.Model, "prompt": prompt, "n": "1"} {
+		if err := writer.WriteField(name, value); err != nil {
+			return nil, fmt.Errorf("imagegen: encode edit request: %w", err)
+		}
+	}
+	header := make(textproto.MIMEHeader)
+	header.Set("Content-Disposition", fmt.Sprintf(`form-data; name="image"; filename="input%s"`, imageExtension(input.MediaType)))
+	header.Set("Content-Type", input.MediaType)
+	part, err := writer.CreatePart(header)
+	if err != nil {
+		return nil, fmt.Errorf("imagegen: encode edit image: %w", err)
+	}
+	if _, err := part.Write(input.Data); err != nil {
+		return nil, fmt.Errorf("imagegen: encode edit image: %w", err)
+	}
+	if err := writer.Close(); err != nil {
+		return nil, fmt.Errorf("imagegen: encode edit request: %w", err)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, editEndpoint, &body)
+	if err != nil {
+		return nil, fmt.Errorf("imagegen: create edit request: %w", err)
+	}
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	return t.applyHeaders(request), nil
+}
+
+func (t ImageGenerationTool) applyHeaders(request *http.Request) *http.Request {
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("User-Agent", "kritui/1.0")
+	if strings.TrimSpace(t.APIKey) != "" {
+		request.Header.Set("Authorization", "Bearer "+t.APIKey)
+	}
+	return request
+}
+
+func deriveImageEditEndpoint(endpoint string) (string, error) {
+	parsed, err := url.Parse(strings.TrimSpace(endpoint))
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return "", errors.New("imagegen: invalid image edit endpoint")
+	}
+	path := strings.TrimRight(parsed.Path, "/")
+	if strings.HasSuffix(path, "/images/generations") {
+		path = strings.TrimSuffix(path, "/images/generations") + "/images/edits"
+	} else {
+		path += "/images/edits"
+	}
+	parsed.Path = path
+	parsed.RawPath = ""
+	return parsed.String(), nil
+}
+
+func imageExtension(mediaType string) string {
+	switch mediaType {
+	case "image/jpeg":
+		return ".jpg"
+	case "image/webp":
+		return ".webp"
+	default:
+		return ".png"
+	}
+}
+
+func decodeImageDataURL(value string) (GeneratedImage, error) {
+	metadata, encoded, ok := strings.Cut(strings.TrimSpace(value)[len("data:"):], ",")
+	if !ok || !strings.HasSuffix(strings.ToLower(metadata), ";base64") {
+		return GeneratedImage{}, errors.New("imagegen: input data URL must be base64 encoded")
+	}
+	if len(encoded) > (imageGenerationMaxImageBytes*4/3)+1024 {
+		return GeneratedImage{}, errors.New("imagegen: input image too large (exceeds 20MB limit)")
+	}
+	data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
+	if err != nil {
+		return GeneratedImage{}, fmt.Errorf("imagegen: decode input data URL: %w", err)
+	}
+	return inspectGeneratedImage(data)
+}
+
+func decodeImageGenerationResponse(ctx context.Context, client *http.Client, body []byte) (GeneratedImage, error) {
 	var result struct {
 		Data []struct {
 			B64JSON string `json:"b64_json"`
@@ -142,65 +295,71 @@ func (t ImageGenerationTool) Execute(ctx context.Context, arguments json.RawMess
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &result); err != nil {
-		return "", fmt.Errorf("imagegen: decode response: %w", err)
+		return GeneratedImage{}, fmt.Errorf("imagegen: decode response: %w", err)
 	}
 	if len(result.Data) == 0 {
-		return "", errors.New("imagegen: provider returned no image")
+		return GeneratedImage{}, errors.New("imagegen: provider returned no image")
 	}
 	var data []byte
 	switch {
 	case strings.TrimSpace(result.Data[0].B64JSON) != "":
+		var err error
 		data, err = base64.StdEncoding.DecodeString(strings.TrimSpace(result.Data[0].B64JSON))
 		if err != nil {
-			return "", fmt.Errorf("imagegen: decode image: %w", err)
+			return GeneratedImage{}, fmt.Errorf("imagegen: decode image: %w", err)
 		}
 	case strings.TrimSpace(result.Data[0].URL) != "":
-		data, err = fetchGeneratedImage(requestContext, client, result.Data[0].URL)
+		var err error
+		data, err = fetchImageBytes(ctx, client, result.Data[0].URL)
 		if err != nil {
-			return "", err
+			return GeneratedImage{}, err
 		}
 	default:
-		return "", errors.New("imagegen: provider returned no image")
+		return GeneratedImage{}, errors.New("imagegen: provider returned no image")
 	}
-	imageResult, err := inspectGeneratedImage(data)
-	if err != nil {
-		return "", err
-	}
-	if err := t.SaveImage(ctx, imageResult); err != nil {
-		return "", fmt.Errorf("imagegen: save image: %w", err)
-	}
-	return fmt.Sprintf("Image generated successfully with %s and displayed in the chat. Briefly describe the image for the user without repeating the prompt verbatim.", t.Model), nil
+	return inspectGeneratedImage(data)
 }
 
-func parseImageGenerationArguments(arguments json.RawMessage) (string, error) {
+type imageGenerationArguments struct {
+	prompt string
+	image  string
+}
+
+func parseImageGenerationArguments(arguments json.RawMessage) (imageGenerationArguments, error) {
 	var values map[string]json.RawMessage
 	if err := json.Unmarshal(arguments, &values); err != nil || values == nil {
-		return "", errors.New("imagegen: arguments must be a JSON object")
+		return imageGenerationArguments{}, errors.New("imagegen: arguments must be a JSON object")
 	}
 	for name := range values {
-		if name != "prompt" {
-			return "", fmt.Errorf("imagegen: unknown argument %q", name)
+		if name != "prompt" && name != "image" {
+			return imageGenerationArguments{}, fmt.Errorf("imagegen: unknown argument %q", name)
 		}
 	}
+	var params imageGenerationArguments
 	rawPrompt, exists := values["prompt"]
-	var prompt string
-	if !exists || json.Unmarshal(rawPrompt, &prompt) != nil {
-		return "", errors.New("imagegen: prompt must be a string")
+	if !exists || json.Unmarshal(rawPrompt, &params.prompt) != nil {
+		return imageGenerationArguments{}, errors.New("imagegen: prompt must be a string")
 	}
-	prompt = strings.TrimSpace(prompt)
-	if prompt == "" {
-		return "", errors.New("imagegen: prompt must not be empty")
+	params.prompt = strings.TrimSpace(params.prompt)
+	if params.prompt == "" {
+		return imageGenerationArguments{}, errors.New("imagegen: prompt must not be empty")
 	}
-	if len([]byte(prompt)) > imageGenerationMaxPrompt {
-		return "", fmt.Errorf("imagegen: prompt must not exceed %d bytes", imageGenerationMaxPrompt)
+	if len([]byte(params.prompt)) > imageGenerationMaxPrompt {
+		return imageGenerationArguments{}, fmt.Errorf("imagegen: prompt must not exceed %d bytes", imageGenerationMaxPrompt)
 	}
-	return prompt, nil
+	if rawImage, exists := values["image"]; exists {
+		if json.Unmarshal(rawImage, &params.image) != nil {
+			return imageGenerationArguments{}, errors.New("imagegen: image must be a string")
+		}
+		params.image = strings.TrimSpace(params.image)
+	}
+	return params, nil
 }
 
-func fetchGeneratedImage(ctx context.Context, client *http.Client, address string) ([]byte, error) {
+func fetchImageBytes(ctx context.Context, client *http.Client, address string) ([]byte, error) {
 	parsed, err := url.Parse(strings.TrimSpace(address))
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return nil, errors.New("imagegen: provider returned an invalid image URL")
+		return nil, errors.New("imagegen: invalid image URL")
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 	if err != nil {

@@ -1257,6 +1257,117 @@ document.addEventListener('keydown', () => {
 
 let historyActivityPollTimer = 0;
 
+const historyActivityDitherFrameInterval = 1000 / 15;
+const historyActivityDitherBayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+    .map((value) => (value + 0.5) / 16);
+const historyActivityDitherMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+const historyActivityDither = {
+    canvases: new Set(),
+    frame: 0,
+    lastDraw: 0,
+    start: 0,
+};
+
+function historyActivityDitherReducedMotion() {
+    return historyActivityDitherMotion.matches;
+}
+
+function drawHistoryActivityDither(canvas, seconds) {
+    const width = canvas.clientWidth;
+    const height = canvas.clientHeight;
+    if (width <= 0 || height <= 0) return;
+    const scale = Math.min(window.devicePixelRatio || 1, 3);
+    const pixelWidth = Math.max(1, Math.round(width * scale));
+    const pixelHeight = Math.max(1, Math.round(height * scale));
+    if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+    if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+    const context = canvas.getContext('2d');
+    if (!context) return;
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.clearRect(0, 0, pixelWidth, pixelHeight);
+    context.fillStyle = getComputedStyle(canvas).color;
+    const pitch = Math.max(2, Math.round(4 * scale));
+    const dot = Math.max(1, Math.round(2 * scale));
+    const columns = Math.ceil(pixelWidth / pitch);
+    const rows = Math.ceil(pixelHeight / pitch);
+    for (let row = 0; row < rows; row++) {
+        for (let column = 0; column < columns; column++) {
+            const field = 0.46
+                + 0.22 * Math.sin(column * 0.115 + row * 0.36 - seconds * 1.25)
+                + 0.14 * Math.sin(column * 0.047 - row * 0.52 + seconds * 0.85 + 1.3)
+                + 0.12 * Math.sin((column + row) * 0.12 + seconds * 1.55 + 0.4);
+            const threshold = historyActivityDitherBayer[(row & 3) * 4 + (column & 3)];
+            if (field <= threshold) continue;
+            context.globalAlpha = 0.24 + 0.18 * Math.max(0, Math.min(1, field));
+            context.fillRect(column * pitch, row * pitch, dot, dot);
+        }
+    }
+    context.globalAlpha = 1;
+}
+
+function historyActivityDitherFrame(now) {
+    historyActivityDither.frame = 0;
+    let visible = 0;
+    for (const canvas of historyActivityDither.canvases) {
+        if (!canvas.isConnected) {
+            historyActivityDither.canvases.delete(canvas);
+            continue;
+        }
+        if (canvas.clientWidth > 0 && canvas.clientHeight > 0) visible++;
+    }
+    if (visible === 0) {
+        historyActivityDither.start = 0;
+        historyActivityDither.lastDraw = 0;
+        return;
+    }
+    if (!historyActivityDither.start) historyActivityDither.start = now;
+    if (!historyActivityDither.lastDraw || now - historyActivityDither.lastDraw >= historyActivityDitherFrameInterval) {
+        historyActivityDither.lastDraw = now;
+        const seconds = (now - historyActivityDither.start) / 1000;
+        for (const canvas of historyActivityDither.canvases) {
+            drawHistoryActivityDither(canvas, seconds);
+        }
+    }
+    historyActivityDither.frame = requestAnimationFrame(historyActivityDitherFrame);
+}
+
+function syncHistoryActivityDither() {
+    const current = new Set(document.querySelectorAll('canvas.history-activity-dither'));
+    for (const canvas of historyActivityDither.canvases) {
+        if (!current.has(canvas)) historyActivityDither.canvases.delete(canvas);
+    }
+    for (const canvas of current) historyActivityDither.canvases.add(canvas);
+    if (historyActivityDither.canvases.size === 0) {
+        if (historyActivityDither.frame) cancelAnimationFrame(historyActivityDither.frame);
+        historyActivityDither.frame = 0;
+        historyActivityDither.start = 0;
+        historyActivityDither.lastDraw = 0;
+        return;
+    }
+    if (historyActivityDitherReducedMotion()) {
+        if (historyActivityDither.frame) cancelAnimationFrame(historyActivityDither.frame);
+        historyActivityDither.frame = 0;
+        for (const canvas of historyActivityDither.canvases) drawHistoryActivityDither(canvas, 0);
+        return;
+    }
+    const visible = Array.from(historyActivityDither.canvases).some((canvas) => (
+        canvas.isConnected && canvas.clientWidth > 0 && canvas.clientHeight > 0
+    ));
+    if (!visible) {
+        if (historyActivityDither.frame) cancelAnimationFrame(historyActivityDither.frame);
+        historyActivityDither.frame = 0;
+        historyActivityDither.start = 0;
+        historyActivityDither.lastDraw = 0;
+        return;
+    }
+    if (!historyActivityDither.frame) {
+        historyActivityDither.frame = requestAnimationFrame(historyActivityDitherFrame);
+    }
+}
+
+historyActivityDitherMotion.addEventListener?.('change', syncHistoryActivityDither);
+window.addEventListener('resize', syncHistoryActivityDither, { passive: true });
+
 async function refreshHistoryActivity(page) {
     const source = page.querySelector('.history-activity-poll');
     if (!source) return;
@@ -1284,6 +1395,7 @@ function scheduleHistoryActivityPoll() {
         if (!page.isConnected || page.hidden || document.hidden) return;
         try {
             await refreshHistoryActivity(page);
+            syncHistoryActivityDither();
         } catch {
             // A network interruption should not stop future polls.
         } finally {
@@ -1333,6 +1445,7 @@ function togglePanel(panelID, panelButton, restoreFocus = true) {
     syncPanelSendButton();
     scheduleRollingNumbers();
     scheduleHistoryActivityPoll();
+    syncHistoryActivityDither();
 }
 
 const rollingNumberStates = new Map();
@@ -1770,6 +1883,7 @@ document.addEventListener('DOMContentLoaded', () => {
     syncPanelSendButton();
     syncToolResultElisionControls(document);
     autoresizeAllMessageInputs(document);
+    syncHistoryActivityDither();
     if ('serviceWorker' in navigator) {
         navigator.serviceWorker.register('/sw.js');
     }
@@ -2133,6 +2247,7 @@ document.addEventListener('htmx:after:process', (event) => {
     scrollMessages(event.target);
     initializeShell(event.target);
     syncToolResultElisionControls(event.target);
+    syncHistoryActivityDither();
 });
 document.addEventListener('htmx:config:request', (event) => {
     const source = event.detail?.ctx?.sourceElement;
@@ -2223,6 +2338,7 @@ document.addEventListener('htmx:after:swap', (event) => {
     syncPanelSendButton();
     syncToolResultElisionControls(event.target);
     autoresizeAllMessageInputs(event.target);
+    syncHistoryActivityDither();
 });
 function applyCompletionTimePreference(root) {
     const scope = root instanceof Element ? root : document;
@@ -2266,6 +2382,7 @@ document.addEventListener('htmx:after:settle', (event) => {
     applyCompletionTimePreference(event.detail?.task?.target ?? event.target);
     syncToolResultElisionControls(event.target);
     autoresizeAllMessageInputs(event.target);
+    syncHistoryActivityDither();
     const settingsPage = document.querySelector('#settings-page');
     if (event.detail?.task?.target?.matches?.('#settings-page') && settingsPage?.querySelector('[data-settings-saved]')) {
         const secretInputs = settingsPage.querySelectorAll('#ntfy-api-key, #llm-api-key, input[name^="mcp_authorization_"], input[name^="git_token_"]');

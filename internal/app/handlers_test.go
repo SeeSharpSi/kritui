@@ -174,6 +174,32 @@ func TestStaticStylesHideActivitySpinnerDuringTitleGeneration(t *testing.T) {
 	)
 }
 
+func TestStaticStylesAndScriptRenderHistoryActivityDither(t *testing.T) {
+	styles, err := fs.ReadFile(staticFiles, "static/styles.css")
+	if err != nil {
+		t.Fatalf("read embedded styles: %v", err)
+	}
+	css := string(styles)
+	requireContains(t, css,
+		`&:has(.history-activity[data-active="true"]) {`,
+		`color: var(--color-accent);`,
+		`.history-activity-dither {`,
+		`image-rendering: pixelated;`,
+	)
+	requireNotContains(t, css, `.history-activity .braille-spinner {`)
+
+	script, err := fs.ReadFile(staticFiles, "static/app.js")
+	if err != nil {
+		t.Fatalf("read embedded script: %v", err)
+	}
+	requireContains(t, string(script),
+		`canvas.history-activity-dither`,
+		`prefers-reduced-motion: reduce`,
+		`requestAnimationFrame(historyActivityDitherFrame)`,
+		`syncHistoryActivityDither();`,
+	)
+}
+
 func TestStaticStylesKeepWideTablesScrollable(t *testing.T) {
 	styles, err := fs.ReadFile(staticFiles, "static/styles.css")
 	if err != nil {
@@ -183,6 +209,56 @@ func TestStaticStylesKeepWideTablesScrollable(t *testing.T) {
 		"overflow-x: auto;",
 		"overscroll-behavior-x: contain;",
 		"min-width: 10rem;",
+	)
+}
+
+func TestStaticStylesScaleGeneratedImagesWithinChatColumn(t *testing.T) {
+	styles, err := fs.ReadFile(staticFiles, "static/styles.css")
+	if err != nil {
+		t.Fatalf("read embedded styles: %v", err)
+	}
+	css := string(styles)
+	containerStart := strings.LastIndex(css, ".message-generated-images {")
+	if containerStart < 0 {
+		t.Fatal("generated image container styles missing")
+	}
+	containerEnd := strings.Index(css[containerStart:], "\n}")
+	if containerEnd < 0 {
+		t.Fatal("generated image container rule is unterminated")
+	}
+	requireContains(t, css[containerStart:containerStart+containerEnd],
+		"display: grid;",
+		"grid-template-columns: minmax(0, 1fr);",
+		"width: 100%;",
+		"max-width: 100%;",
+		"min-width: 0;",
+	)
+	imageStart := strings.LastIndex(css, ".message-generated-images .generated-image {")
+	if imageStart < 0 {
+		t.Fatal("generated image styles missing")
+	}
+	imageEnd := strings.Index(css[imageStart:], "\n}")
+	if imageEnd < 0 {
+		t.Fatal("generated image rule is unterminated")
+	}
+	requireContains(t, css[imageStart:imageStart+imageEnd],
+		"width: auto;",
+		"height: auto;",
+		"max-width: min(100%, 26rem);",
+		"max-height: min(26rem, 70dvh);",
+		"object-fit: contain;",
+	)
+	mobileStart := strings.Index(css, "main .chat .message-generated-images .generated-image {")
+	if mobileStart < 0 {
+		t.Fatal("mobile generated image rule missing")
+	}
+	mobileEnd := strings.Index(css[mobileStart:], "\n    }")
+	if mobileEnd < 0 {
+		t.Fatal("mobile generated image rule is unterminated")
+	}
+	requireContains(t, css[mobileStart:mobileStart+mobileEnd],
+		"max-width: 100%;",
+		"max-height: 70dvh;",
 	)
 }
 

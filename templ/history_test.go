@@ -30,7 +30,8 @@ func TestHistoryEntryActivityIndicator(t *testing.T) {
 		`aria-label="Processing prompt"`,
 	)
 	activeActivity := activitySection(t, active)
-	requireMarkupContains(t, activeActivity, `class="braille-spinner"`)
+	requireMarkupContains(t, activeActivity, `<canvas class="history-activity-dither"`, `aria-hidden="true"`)
+	requireMarkupNotContains(t, activeActivity, `class="braille-spinner"`)
 	if activity, meta := strings.Index(active, `id="history-activity-7"`), strings.Index(active, `class="history-meta"`); activity < 0 || meta < 0 || activity > meta {
 		t.Errorf("activity indicator must render before the chat metadata")
 	}
@@ -44,6 +45,7 @@ func TestHistoryEntryActivityIndicator(t *testing.T) {
 	requireMarkupNotContains(t, idleActivity,
 		`Processing prompt`,
 		`class="braille-spinner"`,
+		`history-activity-dither`,
 	)
 }
 
