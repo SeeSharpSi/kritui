@@ -10,7 +10,7 @@ Server-rendered, multiuser LLM chat UI built with Go, templ, htmx, and SQLite. I
 
 - Multi-provider chat across Responses, Anthropic Messages, and Chat Completions endpoints, with per-model protocol fallback
 - Account isolation with AES-256-GCM encrypted chat history, settings, attachments, provider credentials, and tool secrets
-- Automatic context compaction, thinking levels, prompt appends, MCP servers, Git branch inspection, web search, and web fetch tools
+- Automatic context compaction, thinking levels, prompt appends, MCP servers, Git branch inspection, web search, web fetch, and image generation tools
 - Server-rendered Go, templ, htmx, and SQLite UI, plus a self-contained Docker image bundling SearXNG
 
 ## Contents
@@ -50,7 +50,7 @@ set -a; . ./.env; set +a
 export KRITUI_SECURE_COOKIES=false
 ```
 
-The server reads environment variables directly and does not load `.env` itself. When `LLM_KEY` and `LLM_ENDPOINT` are both set, they appear as a read-only Environment provider alongside account providers. Otherwise add one or more providers in Settings, each with a name, full endpoint URL, and API key. Model pickers combine each provider's enabled models and label each model with its provider. Provider cards in Settings include an expandable Models section for toggling individual models off and on. `LLM_MODEL` remains a deployment-wide fallback for the default model.
+The server reads environment variables directly and does not load `.env` itself. When `LLM_KEY` and `LLM_ENDPOINT` are both set, they appear as a read-only Environment provider alongside account providers. Otherwise add one or more providers in Settings, each with a name, full endpoint URL, and API key. Model pickers combine each provider's enabled models and label each model with its provider. Provider cards in Settings include an expandable Models section for toggling individual models off and on. `LLM_MODEL` remains a deployment-wide fallback for the default model. Selecting an image generation model in Settings adds the `imagegen` tool to chat Tools; **Enable imagegen for new chats** preselects it for new chats. The tool calls the selected provider's OpenAI-compatible `/images/generations` endpoint.
 
 Each provider endpoint must be a full `/responses`, `/chat/messages`, or `/chat/completions` URL. Kritui starts with that protocol for an unknown model. On HTTP 500, it tries the remaining protocols and stores the successful per-model preference for the account. `SEARXNG_URL` configures the server used by the optional `websearch` tool. The SearXNG instance must have the JSON response format enabled.
 
@@ -89,7 +89,7 @@ PWA assets remain public before login, and the manifest keeps its identity, star
 
 ## Data encryption
 
-Kritui requires `KRITUI_ENCRYPTION_KEY` at startup and encrypts stored content with AES-256-GCM from the Go standard library. Encrypted fields include chat titles, message text for every role, tool arguments and results, provider output, prompt append definitions and snapshots, attachment bytes and filenames, pending and receipted inbox text and attachments, stored provider keys and endpoints, conversation summaries, ntfy credentials, endpoints, and topics, MCP bearer tokens and URLs, and Git hostnames and tokens. IDs, ownership, usernames, password and session hashes, timestamps, model and tool names, and attachment types and dimensions remain plaintext metadata.
+Kritui requires `KRITUI_ENCRYPTION_KEY` at startup and encrypts stored content with AES-256-GCM from the Go standard library. Encrypted fields include chat titles, message text for every role, tool arguments and results, provider output, prompt append definitions and snapshots, attachment bytes and filenames, generated image bytes, pending and receipted inbox text and attachments, stored provider keys and endpoints, conversation summaries, ntfy credentials, endpoints, and topics, MCP bearer tokens and URLs, and Git hostnames and tokens. IDs, ownership, usernames, password and session hashes, timestamps, model and tool names, and attachment types and dimensions remain plaintext metadata.
 
 Existing single-provider endpoint and key settings are migrated into a provider named Default on startup. Existing plaintext fields are migrated atomically to encrypted envelopes when the app starts; text values use the `enc:v1:` prefix, while byte fields use a binary envelope. Each value uses a fresh 12-byte nonce, and authenticated data binds the field, owner, and stable row ID. A missing, wrong, or malformed key is rejected before the app mutates data, and the server does not fall back to plaintext. `secure_delete` and `VACUUM` remove logically freed plaintext pages from the database file.
 

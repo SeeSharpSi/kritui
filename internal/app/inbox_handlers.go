@@ -135,7 +135,11 @@ func admitPrompt(ctx context.Context, database *sql.DB, registry *tools.Registry
 	if err != nil {
 		return promptAdmission{}, err
 	}
-	preparedRequest, err := requestForInbox(registry, request.chatID, request.model, request.providerID, request.toolNames, request.reasoningEffort)
+	effectiveRegistry, err := accountToolRegistry(ctx, database, registry, request.chatID)
+	if err != nil {
+		return promptAdmission{}, err
+	}
+	preparedRequest, err := requestForInbox(effectiveRegistry, request.chatID, request.model, request.providerID, request.toolNames, request.reasoningEffort)
 	if err != nil {
 		return promptAdmission{}, err
 	}
@@ -207,18 +211,23 @@ func completionStopHandler(database *sql.DB, store *toolCallStore) http.HandlerF
 
 func requestForInbox(registry *tools.Registry, chatID int64, model string, providerID int64, names []string, effort string) (messageRequest, error) {
 	var builtins, remote []string
+	availableNames := make([]string, 0, len(names))
 	for _, name := range names {
+		if name == tools.ImageGenerationToolName && (registry == nil || !registry.HasCapability(name)) {
+			continue
+		}
 		if _, ok := kritui_db.ParseMCPServerCapability(name); ok {
 			remote = append(remote, name)
 		} else {
 			builtins = append(builtins, name)
 		}
+		availableNames = append(availableNames, name)
 	}
 	selected, err := registry.Select(builtins...)
 	if err != nil {
 		return messageRequest{}, err
 	}
-	return messageRequest{chat: strconv.FormatInt(chatID, 10), chatID: chatID, model: model, providerID: providerID, reasoningEffort: effort, toolNames: names, selected: selected, mcpTools: remote}, nil
+	return messageRequest{chat: strconv.FormatInt(chatID, 10), chatID: chatID, model: model, providerID: providerID, reasoningEffort: effort, toolNames: availableNames, selected: selected, mcpTools: remote}, nil
 }
 
 // runMessageCompletion owns an entire busy period. Follow-up turns start here,
@@ -297,7 +306,12 @@ func runMessageCompletion(ctx context.Context, database *sql.DB, registry *tools
 		item := next.Delivered[0]
 		if item.Delivery == "queue" {
 			var nextRequest messageRequest
-			nextRequest, err = requestForInbox(registry, request.chatID, item.Model, item.ProviderID, item.Tools, item.ReasoningEffort)
+			queueRegistry, registryErr := accountToolRegistry(ctx, database, registry, request.chatID)
+			if registryErr != nil {
+				err = registryErr
+			} else {
+				nextRequest, err = requestForInbox(queueRegistry, request.chatID, item.Model, item.ProviderID, item.Tools, item.ReasoningEffort)
+			}
 			if err == nil {
 				request = nextRequest
 			}
@@ -491,7 +505,11 @@ func startInboxLocked(ctx context.Context, database *sql.DB, registry *tools.Reg
 			state.ReasoningEffort = checkpoint.Delivered[0].ReasoningEffort
 		}
 	}
-	request, err := requestForInbox(registry, chatID, state.Model, state.ProviderID, state.Tools, state.ReasoningEffort)
+	effectiveRegistry, err := accountToolRegistry(ctx, database, registry, chatID)
+	if err != nil {
+		return resumedPrompt{}, err
+	}
+	request, err := requestForInbox(effectiveRegistry, chatID, state.Model, state.ProviderID, state.Tools, state.ReasoningEffort)
 	if err != nil {
 		return resumedPrompt{}, err
 	}
@@ -515,7 +533,7 @@ func startInboxLocked(ctx context.Context, database *sql.DB, registry *tools.Reg
 		startedAt = active.startedAt
 	}
 	completionContext := kritui_db.WithUser(context.WithoutCancel(ctx), kritui_db.UserID(ctx))
-	go runMessageCompletion(completionContext, database, registry, request, id, tracker, store, logger, timezone)
+	go runMessageCompletion(completionContext, database, effectiveRegistry, request, id, tracker, store, logger, timezone)
 	return resumedPrompt{request: request, requestID: id, startedAt: startedAt, snapshot: snapshot}, nil
 }
 

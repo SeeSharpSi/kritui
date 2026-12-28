@@ -86,6 +86,11 @@ func homeHandler(database *sql.DB, toolRegistry *tools.Registry, commandRegistry
 				return
 			}
 		}
+		effectiveRegistry, registryErr := accountToolRegistry(r.Context(), database, toolRegistry, chatID)
+		if registryErr != nil {
+			log.Printf("load tools for chat: %v", registryErr)
+			effectiveRegistry = toolRegistry
+		}
 		messages, err := kritui_db.DisplayMessages(r.Context(), database, chatID)
 		if err != nil {
 			log.Printf("get messages: %v", err)
@@ -228,7 +233,7 @@ func homeHandler(database *sql.DB, toolRegistry *tools.Registry, commandRegistry
 			DefaultProviderID:       defaultSelectedProvider,
 			Providers:               catalog.Providers,
 			ShowCompletionTime:      renderSettings.showCompletionTime,
-			Tools:                   toolRegistry.Names(),
+			Tools:                   effectiveRegistry.Names(),
 			EnabledTools:            enabledTools,
 			DefaultTools:            renderSettings.defaultTools,
 			MCPServers:              renderSettings.mcpServers,
@@ -579,6 +584,7 @@ func historyActivityIDs(raw string) ([]int64, error) {
 
 func settingsHandler(database *sql.DB, registry *tools.Registry) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		effectiveRegistry := registry
 		page := templates.SettingsPanelData{
 			ChatID:                  r.URL.Query().Get("chat"),
 			SelectedModel:           os.Getenv("LLM_MODEL"),
@@ -666,6 +672,20 @@ func settingsHandler(database *sql.DB, registry *tools.Registry) http.HandlerFun
 		page.TitleGenerationModel = titleGeneration.Model
 		page.TitleGenerationProviderID = titleGeneration.ProviderID
 		page.TitleReasoningEffort = titleGeneration.ReasoningEffort
+		imageGeneration, err := kritui_db.GetImageGenerationSettings(r.Context(), database)
+		if err != nil {
+			log.Printf("get image generation settings: %v", err)
+			render(http.StatusInternalServerError, "Failed to load settings.")
+			return
+		}
+		page.ImageGenerationModel = imageGeneration.Model
+		page.ImageGenerationProviderID = imageGeneration.ProviderID
+		effectiveRegistry, err = accountToolRegistry(r.Context(), database, registry, chatID)
+		if err != nil {
+			log.Printf("load tools for settings: %v", err)
+			effectiveRegistry = registry
+		}
+		page.ToolNames = effectiveRegistry.Names()
 		compactionSettings, err := kritui_db.GetCompactionConfig(r.Context(), database)
 		if err != nil {
 			log.Printf("get compaction config: %v", err)
@@ -875,6 +895,27 @@ func settingsHandler(database *sql.DB, registry *tools.Registry) http.HandlerFun
 			page.TitleGenerationModel = titleModel
 			page.TitleGenerationProviderID = titleProviderID
 			page.TitleGenerationModelValue = modelSelectionValue(titleProviderID, titleModel)
+			imageGenerationValue, imageGenerationSubmitted := imageGenerationSettingsFromRequest(r, entries, defaultProvider)
+			var imageGenerationUpdate *kritui_db.ImageGenerationSettingsUpdate
+			if imageGenerationSubmitted {
+				value := imageGenerationValue
+				imageGenerationUpdate = &value
+				if err := kritui_db.ValidateImageGenerationSettings(value); err != nil {
+					render(http.StatusBadRequest, fmt.Sprintf("Image generation settings are invalid: %v.", err))
+					return
+				}
+				candidateSettings := kritui_db.ImageGenerationSettings{Model: value.Model, ProviderID: value.ProviderID}
+				candidateRegistry, registryErr := registryWithImageGeneration(r.Context(), database, registry, candidateSettings, 0)
+				if registryErr != nil {
+					render(http.StatusBadRequest, fmt.Sprintf("Image generation settings are invalid: %v.", registryErr))
+					return
+				}
+				effectiveRegistry = candidateRegistry
+				page.ToolNames = effectiveRegistry.Names()
+				page.ImageGenerationModel = value.Model
+				page.ImageGenerationProviderID = value.ProviderID
+				page.ImageGenerationModelValue = modelSelectionValue(value.ProviderID, value.Model)
+			}
 			compactionSubmitted := r.FormValue("compaction_form") == "1"
 			var compactionAuto *bool
 			var compactionKeep, compactionBuffer *int
@@ -1051,7 +1092,19 @@ func settingsHandler(database *sql.DB, registry *tools.Registry) http.HandlerFun
 				}
 			}
 
-			submittedTools, submittedToolsErr := selectedDefaultTools(registry, submittedMCPServers, r.Form["default_tool"])
+			submittedTools, submittedToolsErr := selectedDefaultTools(effectiveRegistry, submittedMCPServers, r.Form["default_tool"])
+			if submittedToolsErr == nil {
+				submittedTools = slices.DeleteFunc(submittedTools, func(name string) bool {
+					return name == tools.ImageGenerationToolName
+				})
+				if imageGenerationSubmitted {
+					if imageGenerationUpdate.Model != "" && r.FormValue("image_generation_default") == "1" {
+						submittedTools = append(submittedTools, tools.ImageGenerationToolName)
+					}
+				} else if strings.TrimSpace(page.ImageGenerationModel) != "" && slices.Contains(page.DefaultTools, tools.ImageGenerationToolName) {
+					submittedTools = append(submittedTools, tools.ImageGenerationToolName)
+				}
+			}
 			actionModel, actionRounds, actionTools := page.SelectedModel, page.MaxToolRounds, page.DefaultTools
 			if submittedModel != "" {
 				actionModel = submittedModel
@@ -1310,6 +1363,17 @@ func settingsHandler(database *sql.DB, registry *tools.Registry) http.HandlerFun
 						page.TitleGenerationProviderID, page.TitleGenerationModel = resolveDisabledModelSelection(&catalog, page.TitleGenerationProviderID, page.TitleGenerationModel)
 						page.TitleGenerationModelValue = modelSelectionValue(page.TitleGenerationProviderID, page.TitleGenerationModel)
 					}
+					if imageGenerationUpdate != nil && imageGenerationUpdate.Model != "" {
+						resolvedProviderID, resolvedModel := resolveDisabledModelSelection(&catalog, imageGenerationUpdate.ProviderID, imageGenerationUpdate.Model)
+						if resolvedProviderID < 0 {
+							resolvedProviderID = 0
+						}
+						imageGenerationUpdate.ProviderID = resolvedProviderID
+						imageGenerationUpdate.Model = resolvedModel
+						page.ImageGenerationProviderID = resolvedProviderID
+						page.ImageGenerationModel = resolvedModel
+						page.ImageGenerationModelValue = modelSelectionValue(resolvedProviderID, resolvedModel)
+					}
 				}
 			}
 			for _, choice := range []struct {
@@ -1353,6 +1417,7 @@ func settingsHandler(database *sql.DB, registry *tools.Registry) http.HandlerFun
 				LLM:                     llmUpdate,
 				ToolResultElision:       toolResultElisionUpdate,
 				TitleGeneration:         &titleGenerationUpdate,
+				ImageGeneration:         imageGenerationUpdate,
 				CompactionAuto:          compactionAuto,
 				CompactionKeepTokens:    compactionKeep,
 				CompactionBufferPercent: compactionBuffer,
@@ -1413,7 +1478,7 @@ func settingsHandler(database *sql.DB, registry *tools.Registry) http.HandlerFun
 
 		if page.Saved && r.Header.Get("HX-Request") == "true" {
 			if r.FormValue("tool_selection") == "1" {
-				page.EnabledToolNames, _ = selectedDefaultTools(registry, page.MCPServers, r.Form["tool"])
+				page.EnabledToolNames, _ = selectedDefaultTools(effectiveRegistry, page.MCPServers, r.Form["tool"])
 			} else {
 				chatID, _ := positiveID(page.ChatID)
 				page.EnabledToolNames, err = kritui_db.GetChatTools(r.Context(), database, chatID)
@@ -2045,6 +2110,10 @@ func renderSettingsPage(w http.ResponseWriter, r *http.Request, status int, data
 		if data.TitleGenerationModel == "" {
 			data.TitleGenerationProviderID = 0
 		}
+		data.ImageGenerationProviderID = selectionProviderID(entries, data.ImageGenerationProviderID, defaultID)
+		if data.ImageGenerationModel == "" {
+			data.ImageGenerationProviderID = 0
+		}
 		catalog, catalogErr := buildModelCatalog(r.Context(), database, data.ChatID, data.SelectedProviderID, data.SelectedModel)
 		if catalogErr != nil {
 			log.Printf("build model catalog for settings: %v", catalogErr)
@@ -2054,6 +2123,10 @@ func renderSettingsPage(w http.ResponseWriter, r *http.Request, status int, data
 			if data.TitleGenerationModel != "" {
 				data.TitleGenerationProviderID, data.TitleGenerationModel = resolveDisabledModelSelection(&catalog, data.TitleGenerationProviderID, data.TitleGenerationModel)
 				ensureCatalogOption(&catalog, catalog.Entries, data.TitleGenerationProviderID, defaultID, data.TitleGenerationModel)
+			}
+			if data.ImageGenerationModel != "" {
+				data.ImageGenerationProviderID, data.ImageGenerationModel = resolveDisabledModelSelection(&catalog, data.ImageGenerationProviderID, data.ImageGenerationModel)
+				ensureCatalogOption(&catalog, catalog.Entries, data.ImageGenerationProviderID, defaultID, data.ImageGenerationModel)
 			}
 			data.Providers = catalog.Providers
 			models, names, providers, details, _ := modelCatalogData(catalog, data.SelectedProviderID, data.SelectedModel)
@@ -2069,6 +2142,7 @@ func renderSettingsPage(w http.ResponseWriter, r *http.Request, status int, data
 	}
 	data.SelectedModelValue = modelSelectionValue(data.SelectedProviderID, data.SelectedModel)
 	data.TitleGenerationModelValue = modelSelectionValue(data.TitleGenerationProviderID, data.TitleGenerationModel)
+	data.ImageGenerationModelValue = modelSelectionValue(data.ImageGenerationProviderID, data.ImageGenerationModel)
 	var page bytes.Buffer
 	if err := templates.SettingsPage(data).Render(r.Context(), &page); err != nil {
 		log.Printf("render settings: %v", err)

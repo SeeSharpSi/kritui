@@ -271,6 +271,9 @@ type ToolCall struct {
 	Function FunctionCall `json:"function"`
 	// ResultElided is display-only state and is never sent to providers.
 	ResultElided bool `json:"-"`
+	// GeneratedImageID identifies an image produced by this call for inline
+	// display. It is local display metadata and never sent to providers.
+	GeneratedImageID int64 `json:"-"`
 }
 
 // FunctionCall identifies a tool and contains its JSON-encoded arguments.

@@ -151,6 +151,7 @@ func newMux(database *sql.DB, toolRegistry *tools.Registry, commandRegistry *com
 	mux.HandleFunc("POST /chats/{chat}/messages/{message}/share", messageShareHandler(database))
 	mux.HandleFunc("POST /chats/{chat}/messages/{message}/share/publish", messageSharePublishHandler(database))
 	mux.HandleFunc("GET /chats/{chat}/messages/{message}/attachments/{position}", messageAttachmentHandler(database))
+	mux.HandleFunc("GET /chats/{chat}/generated-images/{image}", generatedImageHandler(database))
 	mux.HandleFunc("POST /messages/retry", messageRetryHandler(database, toolRegistry, toolCalls, toolCallLogger))
 	mux.HandleFunc("POST /messages/complete", messageCompletionHandler(database, toolRegistry, toolCalls, toolCallLogger))
 	mux.HandleFunc("GET /messages/tools", messageToolStreamHandler(toolCalls))
@@ -608,6 +609,34 @@ var databaseMigrations = []func(context.Context, *sql.Tx) error{
 		return addColumnIfMissing(ctx, tx, "completion_state", "tool_progress", "TEXT")
 	},
 	migrateProviderDisabledModels,
+	migrateImageGenerationSettings,
+}
+
+// migrateImageGenerationSettings adds the optional image generation model and
+// encrypted image storage used by the imagegen tool.
+func migrateImageGenerationSettings(ctx context.Context, tx *sql.Tx) error {
+	if err := addColumnIfMissing(ctx, tx, "settings", "image_generation_model", `TEXT CHECK (
+		image_generation_model IS NULL OR
+		(trim(image_generation_model) <> '' AND length(CAST(image_generation_model AS BLOB)) <= 512)
+	)`); err != nil {
+		return err
+	}
+	if err := addColumnIfMissing(ctx, tx, "settings", "image_generation_provider_id", `INTEGER REFERENCES providers(id) ON DELETE SET NULL`); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS generated_images (
+		id INTEGER PRIMARY KEY,
+		user_id INTEGER NOT NULL DEFAULT 1 REFERENCES users(id) ON DELETE CASCADE,
+		chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+		tool_call_id TEXT NOT NULL CHECK (tool_call_id <> ''),
+		media_type TEXT NOT NULL CHECK (media_type IN ('image/png', 'image/jpeg', 'image/webp')),
+		width INTEGER NOT NULL CHECK (width > 0),
+		height INTEGER NOT NULL CHECK (height > 0),
+		data BLOB NOT NULL CHECK (length(data) > 0),
+		created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+		UNIQUE (chat_id, tool_call_id)
+	) STRICT`)
+	return err
 }
 
 // migrateProviderDisabledModels adds per-account model visibility overrides for

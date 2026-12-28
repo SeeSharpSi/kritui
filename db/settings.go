@@ -87,6 +87,7 @@ type SettingsUpdate struct {
 	LLM                     *LLMSettingsUpdate
 	ToolResultElision       *llm.ToolResultElisionConfig
 	TitleGeneration         *TitleGenerationSettingsUpdate
+	ImageGeneration         *ImageGenerationSettingsUpdate
 	CompactionAuto          *bool
 	CompactionKeepTokens    *int
 	CompactionBufferPercent *int
@@ -113,6 +114,19 @@ type TitleGenerationSettings struct {
 type TitleGenerationSettingsUpdate struct {
 	Enabled bool
 	Model   string
+}
+
+// ImageGenerationSettings contains the optional model used by the imagegen
+// tool. An empty Model disables the tool.
+type ImageGenerationSettings struct {
+	Model      string
+	ProviderID int64
+}
+
+// ImageGenerationSettingsUpdate changes the optional image generation model.
+type ImageGenerationSettingsUpdate struct {
+	Model      string
+	ProviderID int64
 }
 
 // NtfySettings contains values safe to render in the settings page.
@@ -258,6 +272,11 @@ func SaveSettings(ctx context.Context, db *sql.DB, update SettingsUpdate) error 
 	}
 	if update.TitleGeneration != nil {
 		if err := setTitleGeneration(ctx, tx, *update.TitleGeneration); err != nil {
+			return err
+		}
+	}
+	if update.ImageGeneration != nil {
+		if err := setImageGenerationSettings(ctx, tx, *update.ImageGeneration); err != nil {
 			return err
 		}
 	}
@@ -525,6 +544,79 @@ func setTitleGeneration(ctx context.Context, db settingWriter, update TitleGener
 		WHERE id = ?
 	`, update.Enabled, modelValue, userID); err != nil {
 		return fmt.Errorf("set title generation settings: %w", err)
+	}
+	return nil
+}
+
+// GetImageGenerationSettings returns the optional model used by imagegen.
+func GetImageGenerationSettings(ctx context.Context, db *sql.DB) (ImageGenerationSettings, error) {
+	userID, err := requireUserID(ctx)
+	if err != nil {
+		return ImageGenerationSettings{}, fmt.Errorf("get image generation settings: %w", err)
+	}
+	var model sql.NullString
+	var providerID sql.NullInt64
+	if err := db.QueryRowContext(ctx, `
+		SELECT image_generation_model, image_generation_provider_id
+		FROM settings
+		WHERE id = ?
+	`, userID).Scan(&model, &providerID); err != nil {
+		return ImageGenerationSettings{}, fmt.Errorf("get image generation settings: %w", err)
+	}
+	return ImageGenerationSettings{
+		Model:      nullSettingString(model),
+		ProviderID: nullSettingInt64(providerID),
+	}, nil
+}
+
+// ValidateImageGenerationSettings checks an image generation settings update
+// without writing it.
+func ValidateImageGenerationSettings(update ImageGenerationSettingsUpdate) error {
+	model := strings.TrimSpace(update.Model)
+	if len(model) > 512 {
+		return fmt.Errorf("set image generation settings: model must not exceed 512 bytes")
+	}
+	if update.ProviderID < 0 {
+		return fmt.Errorf("set image generation settings: invalid provider")
+	}
+	return nil
+}
+
+func setImageGenerationSettings(ctx context.Context, db settingWriter, update ImageGenerationSettingsUpdate) error {
+	if err := ValidateImageGenerationSettings(update); err != nil {
+		return err
+	}
+	userID, err := requireUserID(ctx)
+	if err != nil {
+		return fmt.Errorf("set image generation settings: %w", err)
+	}
+	model := strings.TrimSpace(update.Model)
+	providerID := update.ProviderID
+	if model == "" {
+		providerID = 0
+	}
+	if err := setProviderReference(ctx, db, "image_generation_provider_id", providerID); err != nil {
+		return fmt.Errorf("set image generation settings: %w", err)
+	}
+	var modelValue any
+	if model != "" {
+		modelValue = model
+	}
+	if _, err := db.ExecContext(ctx, `
+		UPDATE settings SET image_generation_model = ? WHERE id = ?
+	`, modelValue, userID); err != nil {
+		return fmt.Errorf("set image generation settings: %w", err)
+	}
+	if model == "" {
+		if _, err := db.ExecContext(ctx, `DELETE FROM default_tools WHERE user_id = ? AND name = 'imagegen'`, userID); err != nil {
+			return fmt.Errorf("remove default imagegen tool: %w", err)
+		}
+		if _, err := db.ExecContext(ctx, `
+			DELETE FROM chat_tools
+			WHERE name = 'imagegen' AND chat_id IN (SELECT id FROM chats WHERE user_id = ?)
+		`, userID); err != nil {
+			return fmt.Errorf("remove imagegen from chats: %w", err)
+		}
 	}
 	return nil
 }

@@ -172,11 +172,11 @@ func TestStorageEncryptionFreshDatabase(t *testing.T) {
 	if err := database.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatalf("read user version: %v", err)
 	}
-	if len(databaseMigrations) != 46 {
-		t.Fatalf("databaseMigrations length = %d, want 46 current schema version", len(databaseMigrations))
+	if len(databaseMigrations) != 47 {
+		t.Fatalf("databaseMigrations length = %d, want 47 current schema version", len(databaseMigrations))
 	}
-	if version != 46 {
-		t.Errorf("user_version = %d, want 46", version)
+	if version != 47 {
+		t.Errorf("user_version = %d, want 47", version)
 	}
 	var secureDelete int
 	if err := database.QueryRow(`PRAGMA secure_delete`).Scan(&secureDelete); err != nil {

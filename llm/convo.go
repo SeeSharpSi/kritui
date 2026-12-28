@@ -604,7 +604,7 @@ func (c *Conversation) runTool(ctx context.Context, call ToolCall) (result strin
 		return fmt.Sprintf("%sno tools are available; cannot execute %q", toolErrorPrefix, call.Function.Name), nil
 	}
 
-	result, err = c.registry.Execute(ctx, call.Function.Name, json.RawMessage(call.Function.Arguments))
+	result, err = c.registry.Execute(tools.WithToolCallID(ctx, call.ID), call.Function.Name, json.RawMessage(call.Function.Arguments))
 	if err == nil {
 		return result, nil
 	}

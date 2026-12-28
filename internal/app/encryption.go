@@ -139,6 +139,18 @@ var storageMigrations = []storageMigration{
 		updateSQL: `UPDATE message_user_images SET data = ? WHERE rowid = ?`,
 	},
 	{
+		name:      "generated_images.data",
+		scope:     "generated_images.data",
+		kind:      storageFieldBytes,
+		batchSize: storageEncryptionBinaryBatch,
+		selectSQL: `SELECT images.rowid, images.user_id, CAST(images.id AS TEXT), images.data
+			FROM generated_images AS images
+			WHERE images.rowid >= ?
+			ORDER BY images.rowid
+			LIMIT ?`,
+		updateSQL: `UPDATE generated_images SET data = ? WHERE rowid = ?`,
+	},
+	{
 		name:  "message_provider_outputs.payload",
 		scope: "message_provider_outputs.payload",
 		kind:  storageFieldProviderOutput,

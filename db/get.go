@@ -719,6 +719,33 @@ func scanStoredMessage(ctx context.Context, row rowScanner) (storedMessage, erro
 }
 
 func loadMessageToolCalls(ctx context.Context, db messageQueryer, chatID int64, messages []storedMessage, indexes map[int64]int, after int, before int64) error {
+	generatedImages := make(map[string]int64)
+	imageRows, err := db.QueryContext(ctx, `
+		SELECT images.tool_call_id, images.id
+		FROM generated_images AS images
+		JOIN chats ON chats.id = images.chat_id
+		WHERE images.chat_id = ? AND chats.user_id = ?
+	`, chatID, UserID(ctx))
+	if err != nil {
+		return fmt.Errorf("get generated images for tool calls: %w", err)
+	}
+	for imageRows.Next() {
+		var toolCallID string
+		var imageID int64
+		if err := imageRows.Scan(&toolCallID, &imageID); err != nil {
+			imageRows.Close()
+			return fmt.Errorf("scan generated image for tool call: %w", err)
+		}
+		generatedImages[toolCallID] = imageID
+	}
+	if err := imageRows.Err(); err != nil {
+		imageRows.Close()
+		return fmt.Errorf("iterate generated images for tool calls: %w", err)
+	}
+	if err := imageRows.Close(); err != nil {
+		return fmt.Errorf("close generated images for tool calls: %w", err)
+	}
+
 	rows, err := db.QueryContext(ctx, `
 		SELECT calls.message_id, calls.position, calls.call_id, calls.call_type, calls.function_name, calls.arguments, calls.result_elided
 		FROM message_tool_calls AS calls
@@ -739,6 +766,7 @@ func loadMessageToolCalls(ctx context.Context, db messageQueryer, chatID int64, 
 			return fmt.Errorf("scan message tool call: %w", err)
 		}
 		call.ResultElided = resultElided != 0
+		call.GeneratedImageID = generatedImages[call.ID]
 		index, ok := indexes[messageID]
 		if !ok {
 			return fmt.Errorf("message tool call references unloaded message %d", messageID)

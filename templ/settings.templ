@@ -7,6 +7,7 @@ import (
 	kritui_db "seesharpsi/kritui/db"
 	"seesharpsi/kritui/llm"
 	"seesharpsi/kritui/themes"
+	"seesharpsi/kritui/tools"
 )
 
 // SettingsPanelData groups every input the settings panel renders, including
@@ -23,6 +24,9 @@ type SettingsPanelData struct {
 	SelectedProviderID          int64
 	TitleGenerationModelValue   string
 	TitleGenerationProviderID   int64
+	ImageGenerationModel        string
+	ImageGenerationModelValue   string
+	ImageGenerationProviderID   int64
 	Providers                   []ProviderCard
 	SummaryProviderID           int64
 	ReasoningEffort             string
@@ -557,6 +561,81 @@ templ SettingsPage(data SettingsPanelData) {
 							</button>
 						</div>
 					</div>
+					<h3 class="settings-group-title">Image generation</h3>
+					<input type="hidden" name="image_generation_form" value="1"/>
+					<div class="settings-field">
+						<div class="settings-field-copy">
+							<span id="image-generation-model-label" class="settings-field-label">Image model</span>
+							<p class="settings-help">Optional model used by the imagegen tool. When set, imagegen appears in chat Tools.</p>
+						</div>
+						<div class="settings-control settings-control-column">
+							if len(data.Models) == 0 {
+								<input id="image-generation-model" type="text" name="image_generation_model" value={ data.ImageGenerationModel } maxlength="512" placeholder="Provider model ID"/>
+								<select id="image-generation-provider" name="image_generation_provider">
+									<option value="">Default provider</option>
+									for _, provider := range data.Providers {
+										if !provider.ReadOnly {
+											<option value={ strconv.FormatInt(provider.ID, 10) } if provider.ID == data.ImageGenerationProviderID { selected }>{ provider.Name }</option>
+										}
+									}
+								</select>
+							} else {
+								<details id="image-generation-model" class="settings-model-picker" aria-labelledby="image-generation-model-label">
+									<summary>
+										<strong>{ modelPickerSelection(data.ImageGenerationModel) }</strong>
+									</summary>
+									<div class="settings-model-options">
+										<label>
+											<input
+												type="radio"
+												name="image_generation_model"
+												value=""
+												if data.ImageGenerationModel == "" {
+													checked
+												}
+												onchange="const picker = this.closest('details'); picker.querySelector('summary strong').textContent = this.value ? this.dataset.modelLabel : 'None'; picker.removeAttribute('open'); picker.querySelector('summary').focus()"
+											/>
+											<span class="model-name">None</span>
+										</label>
+										for _, modelValue := range data.Models {
+											<label>
+												<input
+													type="radio"
+													name="image_generation_model"
+													value={ modelValue }
+													data-model-label={ data.ModelNames[modelValue] }
+													if modelValue == data.ImageGenerationModelValue {
+														checked
+													}
+													onchange="const picker = this.closest('details'); picker.querySelector('summary strong').textContent = this.value ? this.dataset.modelLabel : 'None'; picker.removeAttribute('open'); picker.querySelector('summary').focus()"
+												/>
+												<span class="model-name">{ data.ModelNames[modelValue] }</span>
+												<span class="model-provider">{ data.ModelProviders[modelValue] }</span>
+												if detail, ok := data.ModelDetails[modelValue]; ok && len(detail.Modalities) > 0 {
+													<span class="model-modalities">
+														for _, modality := range detail.Modalities {
+															@ModelModalityIcon(modality)
+														}
+													</span>
+												}
+											</label>
+										}
+									</div>
+								</details>
+							}
+						</div>
+					</div>
+					<div class="settings-field">
+						<div class="settings-field-copy">
+							<span id="image-generation-default-label" class="settings-field-label">Enable imagegen for new chats</span>
+							<p class="settings-help">Preselect the imagegen tool for every new chat.</p>
+						</div>
+						<div class="settings-control">
+							<label class="settings-tool-option">
+								<input type="checkbox" role="switch" name="image_generation_default" value="1" aria-label="Enable imagegen for new chats" if slices.Contains(data.DefaultTools, tools.ImageGenerationToolName) { checked }/>
+							</label>
+						</div>
+					</div>
 					<div class="settings-field settings-tools-field">
 						<div class="settings-field-copy">
 							<h3 id="default-tools-heading">Default tools</h3>
@@ -565,13 +644,15 @@ templ SettingsPage(data SettingsPanelData) {
 						<div class="settings-tool-control">
 							<div class="settings-tool-options" role="group" aria-labelledby="default-tools-heading">
 								for _, tool := range data.ToolNames {
-									<div class="settings-tool-prompt">
-										<label class="settings-tool-option">
-											<input type="checkbox" role="switch" name="default_tool" value={ tool } if slices.Contains(data.DefaultTools, tool) { checked }/>
-											<span>{ tool }</span>
-										</label>
-										<textarea name={ "tool_prompt_" + tool } rows="2" aria-label={ "Tool prompt for " + tool } placeholder="Appended when this tool is enabled">{ data.ToolPrompts[tool] }</textarea>
-									</div>
+									if tool != tools.ImageGenerationToolName {
+										<div class="settings-tool-prompt">
+											<label class="settings-tool-option">
+												<input type="checkbox" role="switch" name="default_tool" value={ tool } if slices.Contains(data.DefaultTools, tool) { checked }/>
+												<span>{ tool }</span>
+											</label>
+											<textarea name={ "tool_prompt_" + tool } rows="2" aria-label={ "Tool prompt for " + tool } placeholder="Appended when this tool is enabled">{ data.ToolPrompts[tool] }</textarea>
+										</div>
+									}
 								}
 							</div>
 						</div>

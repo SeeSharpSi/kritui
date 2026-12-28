@@ -46,6 +46,20 @@ func MessageAttachmentURL(chatID string, messageID int64, index int) string {
 	return "/chats/" + chatID + "/messages/" + strconv.FormatInt(messageID, 10) + "/attachments/" + strconv.Itoa(index)
 }
 
+// GeneratedImageURL returns the authenticated URL for one generated image.
+func GeneratedImageURL(chatID string, imageID int64) string {
+	return "/chats/" + chatID + "/generated-images/" + strconv.FormatInt(imageID, 10)
+}
+
+func hasGeneratedToolImages(calls []llm.ToolCall) bool {
+	for _, call := range calls {
+		if call.GeneratedImageID > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func messageHasPDF(attachments []llm.UserAttachment) bool {
 	for _, attachment := range attachments {
 		if isPDFAttachment(attachment) {
@@ -284,6 +298,9 @@ templ messageViews(chatID string, compaction *kritui_db.ChatCompaction, messages
 			}
 		} else {
 			@CompletedToolCalls(view.ToolCalls, view.ToolErrors)
+			if chatID != "" && hasGeneratedToolImages(view.ToolCalls) {
+				@GeneratedToolImages(chatID, view.ToolCalls)
+			}
 			if view.Message != nil {
 				if view.Message.Role == "user" {
 					@UserMessage(chatID, *view.Message)
@@ -515,6 +532,29 @@ templ CompletedToolCalls(calls []llm.ToolCall, toolErrors map[string]string) {
 			</div>
 		</details>
 	}
+}
+
+templ GeneratedToolImages(chatID string, calls []llm.ToolCall) {
+	<div class="message-generated-images" aria-label="Generated images">
+		for _, call := range calls {
+			if call.GeneratedImageID > 0 {
+				<img
+					class="message-image generated-image"
+					src={ GeneratedImageURL(chatID, call.GeneratedImageID) }
+					alt="Generated image"
+					title="Generated image"
+					loading="lazy"
+					decoding="async"
+					role="button"
+					tabindex="0"
+					data-image-viewer
+					aria-haspopup="dialog"
+					aria-controls="image-viewer"
+					aria-label="Open generated image"
+				/>
+			}
+		}
+	</div>
 }
 
 templ CompletedMessage(chatID string, messages ...llm.Message) {

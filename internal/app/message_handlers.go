@@ -355,6 +355,35 @@ func messageEditHandler(database *sql.DB, registry *tools.Registry, toolCalls *t
 	}
 }
 
+func generatedImageHandler(database *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		chatID, ok := positiveID(r.PathValue("chat"))
+		if !ok {
+			http.Error(w, "A valid chat is required.", http.StatusBadRequest)
+			return
+		}
+		imageID, ok := positiveID(r.PathValue("image"))
+		if !ok {
+			http.Error(w, "A valid image is required.", http.StatusBadRequest)
+			return
+		}
+		image, err := kritui_db.GetGeneratedImage(r.Context(), database, chatID, imageID)
+		switch {
+		case errors.Is(err, kritui_db.ErrMessageNotFound):
+			http.Error(w, "Generated image not found.", http.StatusNotFound)
+			return
+		case err != nil:
+			log.Printf("get generated image: %v", err)
+			http.Error(w, "Failed to load generated image.", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", image.MediaType)
+		http.ServeContent(w, r, "generated-image", time.Time{}, bytes.NewReader(image.Data))
+	}
+}
+
 func messageAttachmentHandler(database *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -1177,6 +1206,13 @@ func parseMessageOptions(r *http.Request, database *sql.DB, registry *tools.Regi
 			return messageRequest{}, false
 		}
 	}
+	effectiveRegistry, registryErr := accountToolRegistry(r.Context(), database, registry, chatID)
+	if registryErr != nil {
+		log.Printf("load tools for message: %v", registryErr)
+		renderError(http.StatusInternalServerError, "Failed to load tool settings.")
+		return messageRequest{}, false
+	}
+	registry = effectiveRegistry
 	mcpRequested := false
 	for _, name := range r.Form["tool"] {
 		if _, ok := kritui_db.ParseMCPServerCapability(strings.TrimSpace(name)); ok {

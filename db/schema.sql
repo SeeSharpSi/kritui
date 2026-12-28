@@ -75,7 +75,11 @@ CREATE TABLE IF NOT EXISTS settings (
             (trim(title_generation_model) <> '' AND length(CAST(title_generation_model AS BLOB)) <= 512)),
     default_provider_id INTEGER REFERENCES providers(id) ON DELETE SET NULL,
     title_provider_id INTEGER REFERENCES providers(id) ON DELETE SET NULL,
-    tool_result_elision_summary_provider_id INTEGER REFERENCES providers(id) ON DELETE SET NULL
+    tool_result_elision_summary_provider_id INTEGER REFERENCES providers(id) ON DELETE SET NULL,
+    image_generation_model TEXT
+        CHECK (image_generation_model IS NULL OR
+            (trim(image_generation_model) <> '' AND length(CAST(image_generation_model AS BLOB)) <= 512)),
+    image_generation_provider_id INTEGER REFERENCES providers(id) ON DELETE SET NULL
 ) STRICT;
 
 INSERT OR IGNORE INTO settings (id) VALUES (1);
@@ -254,6 +258,19 @@ CREATE TABLE IF NOT EXISTS message_user_images (
     FOREIGN KEY (message_id, message_role) REFERENCES messages(id, role) ON DELETE CASCADE
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS generated_images (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL DEFAULT 1 REFERENCES users(id) ON DELETE CASCADE,
+    chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    tool_call_id TEXT NOT NULL CHECK (tool_call_id <> ''),
+    media_type TEXT NOT NULL CHECK (media_type IN ('image/png', 'image/jpeg', 'image/webp')),
+    width INTEGER NOT NULL CHECK (width > 0),
+    height INTEGER NOT NULL CHECK (height > 0),
+    data BLOB NOT NULL CHECK (length(data) > 0),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    UNIQUE (chat_id, tool_call_id)
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS message_tool_calls (
     message_id INTEGER NOT NULL,
     message_role TEXT NOT NULL DEFAULT 'assistant' CHECK (message_role = 'assistant'),
@@ -407,4 +424,4 @@ CREATE TABLE IF NOT EXISTS models_dev_cache (
     payload BLOB NOT NULL
 ) STRICT;
 
-PRAGMA user_version = 46;
+PRAGMA user_version = 47;
