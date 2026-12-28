@@ -607,6 +607,20 @@ var databaseMigrations = []func(context.Context, *sql.Tx) error{
 		}
 		return addColumnIfMissing(ctx, tx, "completion_state", "tool_progress", "TEXT")
 	},
+	migrateProviderDisabledModels,
+}
+
+// migrateProviderDisabledModels adds per-account model visibility overrides for
+// each provider. Synthetic provider IDs (0 and -1) are allowed alongside stored
+// providers, mirroring model_endpoint_preferences.
+func migrateProviderDisabledModels(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS provider_disabled_models (
+		user_id INTEGER NOT NULL DEFAULT 1 REFERENCES users(id) ON DELETE CASCADE,
+		provider_id INTEGER NOT NULL DEFAULT 0,
+		model TEXT NOT NULL CHECK (trim(model) <> '' AND length(CAST(model AS BLOB)) <= 512),
+		PRIMARY KEY (user_id, provider_id, model)
+	) STRICT`)
+	return err
 }
 
 // migrateProviders adds custom LLM providers, provider references on settings,

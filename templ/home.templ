@@ -148,70 +148,7 @@ templ Home(data HomeData) {
 						<details class="chat-options">
 							<summary aria-label="Toggle chat model">Model</summary>
 							<div class="chat-options-list">
-								<details class="model-picker">
-									<summary>
-										<strong>
-											{ data.SelectedModel }
-										</strong>
-									</summary>
-									<div class="model-options">
-										<div class="model-options-scroll">
-											for _, modelValue := range data.Models {
-												<label
-													class="model-option"
-													data-model-search={ strings.ToLower(data.ModelNames[modelValue] + " " + data.ModelProviders[modelValue]) }
-												>
-													<input
-														hx-get="/thinking?scope=chat"
-														hx-trigger="change"
-														hx-include="this, #chat-thinking"
-														hx-target="#chat-thinking"
-														hx-swap="outerHTML"
-														hx-disable="global #message-form button[type='submit']"
-														hx-sync=".chat-options:replace"
-														type="radio"
-														name="model"
-														value={ modelValue }
-														data-model-label={ data.ModelNames[modelValue] }
-														form="message-form"
-														if modelValue == data.SelectedModelValue {
-															checked
-														}
-														onchange="this.closest('details').querySelector('strong').textContent = this.dataset.modelLabel; this.closest('details').removeAttribute('open')"
-													/>
-													<span class="model-option-mark" aria-hidden="true"></span>
-													<span class="model-option-label">
-														<span class="model-name">{ data.ModelNames[modelValue] }</span>
-														<span class="model-provider">{ data.ModelProviders[modelValue] }</span>
-													</span>
-													if detail, ok := data.ModelDetails[modelValue]; ok && len(detail.Modalities) > 0 {
-														<span class="model-modalities">
-															for _, modality := range detail.Modalities {
-																@ModelModalityIcon(modality)
-															}
-														</span>
-													}
-												</label>
-											}
-											if data.ModelListFallback {
-												<p class="model-fallback-note">Using models.dev fallback</p>
-											}
-											<p
-												class="model-search-empty"
-												if len(data.Models) > 0 {
-													hidden
-												}
-											>
-												if len(data.Models) == 0 {
-													No models available.
-												} else {
-													No models match.
-												}
-											</p>
-										</div>
-										<input class="model-search" type="search" aria-label="Search models" placeholder="Search models"/>
-									</div>
-								</details>
+								@ChatModelPicker(data.Models, data.ModelNames, data.ModelProviders, data.ModelDetails, data.ModelListFallback, data.SelectedModel, data.SelectedModelValue, false)
 								@ThinkingPicker("chat", data.ModelDetails[data.SelectedModelValue], data.SelectedReasoningEffort)
 								@ToolPicker(data.Tools, data.MCPServers, data.EnabledTools, false)
 								@AppendsPicker(data.PromptAppends, data.EnabledAppendIDs, false)
@@ -346,6 +283,75 @@ templ InboxSubmission(chatID string, items []kritui_db.InboxItem) {
 		@PromptInbox(chatID, items)
 	</hx-partial>
 	@MessageInput("", true)
+}
+
+templ ChatModelPicker(models []string, modelNames, modelProviders map[string]string, modelDetails map[string]ModelDetail, modelListFallback bool, selectedModel, selectedModelValue string, outOfBand bool) {
+	<details id="chat-model-picker" class="model-picker" if outOfBand {
+		hx-swap-oob="outerHTML"
+	}>
+		<summary>
+			<strong>
+				{ selectedModel }
+			</strong>
+		</summary>
+		<div class="model-options">
+			<div class="model-options-scroll">
+				for _, modelValue := range models {
+					<label
+						class="model-option"
+						data-model-search={ strings.ToLower(modelNames[modelValue] + " " + modelProviders[modelValue]) }
+					>
+						<input
+							hx-get="/thinking?scope=chat"
+							hx-trigger="change"
+							hx-include="this, #chat-thinking"
+							hx-target="#chat-thinking"
+							hx-swap="outerHTML"
+							hx-disable="global #message-form button[type='submit']"
+							hx-sync=".chat-options:replace"
+							type="radio"
+							name="model"
+							value={ modelValue }
+							data-model-label={ modelNames[modelValue] }
+							form="message-form"
+							if modelValue == selectedModelValue {
+								checked
+							}
+							onchange="this.closest('details').querySelector('strong').textContent = this.dataset.modelLabel; this.closest('details').removeAttribute('open')"
+						/>
+						<span class="model-option-mark" aria-hidden="true"></span>
+						<span class="model-option-label">
+							<span class="model-name">{ modelNames[modelValue] }</span>
+							<span class="model-provider">{ modelProviders[modelValue] }</span>
+						</span>
+						if detail, ok := modelDetails[modelValue]; ok && len(detail.Modalities) > 0 {
+							<span class="model-modalities">
+								for _, modality := range detail.Modalities {
+									@ModelModalityIcon(modality)
+								}
+							</span>
+						}
+					</label>
+				}
+				if modelListFallback {
+					<p class="model-fallback-note">Using models.dev fallback</p>
+				}
+				<p
+					class="model-search-empty"
+					if len(models) > 0 {
+						hidden
+					}
+				>
+					if len(models) == 0 {
+						No models available.
+					} else {
+						No models match.
+					}
+				</p>
+			</div>
+			<input class="model-search" type="search" aria-label="Search models" placeholder="Search models"/>
+		</div>
+	</details>
 }
 
 templ ToolPicker(builtinTools []string, mcpServers []kritui_db.MCPServer, enabledTools []string, outOfBand bool) {

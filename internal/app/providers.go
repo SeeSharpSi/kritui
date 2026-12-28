@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,11 +44,35 @@ type modelOption struct {
 }
 
 type modelCatalog struct {
-	Providers []templates.ProviderCard
-	Entries   []providerEntry
-	Options   []modelOption
-	Details   map[string]templates.ModelDetail
-	Fallback  bool
+	Providers      []templates.ProviderCard
+	Entries        []providerEntry
+	Options        []modelOption
+	Details        map[string]templates.ModelDetail
+	Fallback       bool
+	disabledModels map[int64]map[string]bool
+}
+
+func (catalog modelCatalog) modelDisabled(providerID int64, model string) bool {
+	return catalog.disabledModels[providerID][strings.TrimSpace(model)]
+}
+
+// resolveDisabledModelSelection replaces a disabled selection with the first
+// enabled model from the same provider, then the first enabled model overall.
+// When every model is disabled it keeps the saved selection.
+func resolveDisabledModelSelection(catalog *modelCatalog, providerID int64, model string) (int64, string) {
+	model = strings.TrimSpace(model)
+	if model == "" || !catalog.modelDisabled(providerID, model) {
+		return providerID, model
+	}
+	for _, option := range catalog.Options {
+		if option.ProviderID == providerID {
+			return option.ProviderID, option.Model
+		}
+	}
+	if len(catalog.Options) > 0 {
+		return catalog.Options[0].ProviderID, catalog.Options[0].Model
+	}
+	return providerID, model
 }
 
 // loadProviderEntries returns stored providers in display order, plus the
@@ -204,9 +229,14 @@ func buildModelCatalog(ctx context.Context, database *sql.DB, sessionID string, 
 	if err != nil {
 		return modelCatalog{}, err
 	}
+	disabledModels, err := kritui_db.GetDisabledProviderModels(ctx, database)
+	if err != nil {
+		return modelCatalog{}, err
+	}
 	catalog := modelCatalog{
-		Providers: providerCards(entries),
-		Entries:   entries,
+		Providers:      providerCards(entries),
+		Entries:        entries,
+		disabledModels: disabledModels,
 	}
 	if len(entries) == 0 {
 		return catalog, nil
@@ -234,7 +264,12 @@ func buildModelCatalog(ctx context.Context, database *sql.DB, sessionID string, 
 	for index, entry := range entries {
 		result := results[index]
 		catalog.Fallback = catalog.Fallback || result.fallback
+		providerDisabled := disabledModels[entry.ID]
+		catalog.Providers[index].Models = providerModelCards(result.models, providerDisabled)
 		for _, modelID := range result.models {
+			if providerDisabled[modelID] {
+				continue
+			}
 			value := modelSelectionValue(entry.ID, modelID)
 			catalog.Options = append(catalog.Options, modelOption{
 				Value:        value,
@@ -245,7 +280,7 @@ func buildModelCatalog(ctx context.Context, database *sql.DB, sessionID string, 
 		}
 	}
 
-	if model != "" {
+	if model != "" && !catalog.modelDisabled(selected.ID, model) {
 		catalog.Options = mergeSelectedModelOption(catalog.Options, selected, model)
 	}
 
@@ -265,6 +300,29 @@ func buildModelCatalog(ctx context.Context, database *sql.DB, sessionID string, 
 		catalog.Details = nil
 	}
 	return catalog, nil
+}
+
+func providerModelCards(models []string, disabled map[string]bool) []templates.ProviderModel {
+	cards := make([]templates.ProviderModel, 0, len(models)+len(disabled))
+	seen := make(map[string]struct{}, len(models))
+	for _, model := range models {
+		if _, ok := seen[model]; ok {
+			continue
+		}
+		seen[model] = struct{}{}
+		cards = append(cards, templates.ProviderModel{Name: model, Disabled: disabled[model]})
+	}
+	extra := make([]string, 0, len(disabled))
+	for model := range disabled {
+		if _, ok := seen[model]; !ok {
+			extra = append(extra, model)
+		}
+	}
+	slices.Sort(extra)
+	for _, model := range extra {
+		cards = append(cards, templates.ProviderModel{Name: model, Disabled: true})
+	}
+	return cards
 }
 
 func mergeSelectedModelOption(options []modelOption, provider providerEntry, model string) []modelOption {
@@ -393,6 +451,41 @@ func hasStringKey(values map[string]struct{}, key string) bool {
 	return ok
 }
 
+// providerDisabledModelsFromForm reads the enabled toggles next to each
+// provider's discovered model candidates. A provider with no candidates leaves
+// its existing visibility rows untouched.
+func providerDisabledModelsFromForm(r *http.Request, entries []providerEntry) (map[int64][]string, error) {
+	updates := make(map[int64][]string)
+	for _, entry := range entries {
+		key := strconv.FormatInt(entry.ID, 10)
+		candidates := r.Form["provider_model_candidate_"+key]
+		if len(candidates) == 0 {
+			continue
+		}
+		enabled := make(map[string]struct{}, len(r.Form["provider_model_enabled_"+key]))
+		for _, value := range r.Form["provider_model_enabled_"+key] {
+			enabled[strings.TrimSpace(value)] = struct{}{}
+		}
+		seen := make(map[string]struct{}, len(candidates))
+		disabled := make([]string, 0)
+		for _, value := range candidates {
+			model := strings.TrimSpace(value)
+			if model == "" || len([]byte(model)) > 512 {
+				return nil, fmt.Errorf("provider %q has an invalid model name", entry.Name)
+			}
+			if _, duplicate := seen[model]; duplicate {
+				continue
+			}
+			seen[model] = struct{}{}
+			if _, shown := enabled[model]; !shown {
+				disabled = append(disabled, model)
+			}
+		}
+		updates[entry.ID] = disabled
+	}
+	return updates, nil
+}
+
 // selectionProviderID resolves an explicit provider field submitted next to a
 // raw model input, then falls back to the parsed selection and account default.
 func selectionProviderID(entries []providerEntry, providerID, defaultID int64) int64 {
@@ -403,10 +496,10 @@ func selectionProviderID(entries []providerEntry, providerID, defaultID int64) i
 // not currently report, so saved settings never render an unchecked selection.
 func ensureCatalogOption(catalog *modelCatalog, entries []providerEntry, providerID, defaultID int64, model string) {
 	model = strings.TrimSpace(model)
-	if model == "" {
+	provider := selectedProvider(entries, providerID, defaultID)
+	if model == "" || catalog.modelDisabled(provider.ID, model) {
 		return
 	}
-	provider := selectedProvider(entries, providerID, defaultID)
 	value := modelSelectionValue(provider.ID, model)
 	for _, option := range catalog.Options {
 		if option.Value == value {

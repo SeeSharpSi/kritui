@@ -135,6 +135,13 @@ CREATE TABLE IF NOT EXISTS model_endpoint_preferences (
     PRIMARY KEY (user_id, provider_id, model)
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS provider_disabled_models (
+    user_id INTEGER NOT NULL DEFAULT 1 REFERENCES users(id) ON DELETE CASCADE,
+    provider_id INTEGER NOT NULL DEFAULT 0,
+    model TEXT NOT NULL CHECK (trim(model) <> '' AND length(CAST(model AS BLOB)) <= 512),
+    PRIMARY KEY (user_id, provider_id, model)
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS chat_compactions (
     id INTEGER PRIMARY KEY,
     chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
@@ -400,4 +407,4 @@ CREATE TABLE IF NOT EXISTS models_dev_cache (
     payload BLOB NOT NULL
 ) STRICT;
 
-PRAGMA user_version = 45;
+PRAGMA user_version = 46;

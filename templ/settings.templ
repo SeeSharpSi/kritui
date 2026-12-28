@@ -617,7 +617,7 @@ templ SettingsPage(data SettingsPanelData) {
 						@Icon("M3 3h18v7H3zM3 14h18v7H3z", "M7 6.5h.01M7 17.5h.01")
 						Model providers
 					</h2>
-					<p>Each provider has its own endpoint and key. Model pickers list every provider's models.</p>
+					<p>Each provider has its own endpoint and key. Model pickers list each provider's enabled models.</p>
 				</header>
 				<input type="hidden" name="providers_form" value="1"/>
 				<div class="settings-provider-list" data-provider-list>
@@ -788,11 +788,16 @@ templ SettingsButton() {
 templ ProviderEditor(provider ProviderCard) {
 	if provider.ReadOnly {
 		<div class="settings-provider settings-provider-readonly">
-			<div class="settings-provider-copy">
-				<strong>{ provider.Name }</strong>
-				<p class="settings-help">{ provider.Endpoint }</p>
+			<div class="settings-provider-readonly-row">
+				<div class="settings-provider-copy">
+					<strong>{ provider.Name }</strong>
+					<p class="settings-help">{ provider.Endpoint }</p>
+				</div>
+				<p class="settings-help">Read-only provider.</p>
 			</div>
-			<p class="settings-help">Read-only provider.</p>
+			if provider.ID != 0 || len(provider.Models) > 0 {
+				@ProviderModelSettings(provider)
+			}
 		</div>
 	} else {
 		<fieldset class="settings-provider" data-provider-row>
@@ -827,8 +832,64 @@ templ ProviderEditor(provider ProviderCard) {
 				}
 				<button class="settings-provider-remove" type="button" data-provider-remove>Remove</button>
 			</div>
+			if provider.ID != 0 || len(provider.Models) > 0 {
+				@ProviderModelSettings(provider)
+			}
 		</fieldset>
 	}
+}
+
+templ ProviderModelSettings(provider ProviderCard) {
+	<details class="settings-provider-models">
+		<summary>
+			<span>Models</span>
+			<span class="settings-provider-models-count">{ providerModelsSummary(provider.Models) }</span>
+		</summary>
+		if len(provider.Models) == 0 {
+			<p class="settings-help">No models reported by this provider.</p>
+		} else {
+			<p class="settings-help">Turn off models to hide them from model pickers.</p>
+			<div class="settings-provider-model-list">
+				for _, model := range provider.Models {
+					<label class="settings-provider-model">
+						<input type="hidden" name={ providerModelFieldName("provider_model_candidate_", provider.ID) } value={ model.Name }/>
+						<span class="settings-provider-model-name" title={ model.Name }>{ model.Name }</span>
+						<input
+							type="checkbox"
+							role="switch"
+							name={ providerModelFieldName("provider_model_enabled_", provider.ID) }
+							value={ model.Name }
+							if !model.Disabled {
+								checked
+							}
+							aria-label={ "Show " + model.Name + " in model pickers" }
+						/>
+					</label>
+				}
+			</div>
+		}
+	</details>
+}
+
+func providerModelFieldName(prefix string, providerID int64) string {
+	return prefix + strconv.FormatInt(providerID, 10)
+}
+
+func providerModelsSummary(models []ProviderModel) string {
+	if len(models) == 0 {
+		return "No models"
+	}
+	disabled := 0
+	for _, model := range models {
+		if model.Disabled {
+			disabled++
+		}
+	}
+	summary := strconv.Itoa(len(models)) + " " + pluralLabel(len(models), "model")
+	if disabled > 0 {
+		summary += " · " + strconv.Itoa(disabled) + " disabled"
+	}
+	return summary
 }
 
 func providerAPIKeyPlaceholder(provider ProviderCard) string {

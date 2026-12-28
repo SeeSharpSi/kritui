@@ -188,12 +188,15 @@ func homeHandler(database *sql.DB, toolRegistry *tools.Registry, commandRegistry
 		}
 		defaultID := defaultProviderID(r.Context(), database, catalog.Entries)
 		selectedProviderID = selectionProviderID(catalog.Entries, selectedProviderID, defaultID)
+		selectedProviderID, selectedModel = resolveDisabledModelSelection(&catalog, selectedProviderID, selectedModel)
 		defaultProviderSetting, err := kritui_db.GetDefaultProviderID(r.Context(), database)
 		if err != nil {
 			log.Printf("get default provider: %v", err)
 		}
 		defaultSelectedProvider := selectionProviderID(catalog.Entries, defaultProviderSetting, defaultID)
-		ensureCatalogOption(&catalog, catalog.Entries, defaultSelectedProvider, defaultID, renderSettings.defaultModel)
+		defaultModel := renderSettings.defaultModel
+		defaultSelectedProvider, defaultModel = resolveDisabledModelSelection(&catalog, defaultSelectedProvider, defaultModel)
+		ensureCatalogOption(&catalog, catalog.Entries, defaultSelectedProvider, defaultID, defaultModel)
 		models, modelNames, modelProviders, modelDetails, _ := modelCatalogData(catalog, selectedProviderID, selectedModel)
 		chatTitle, err := kritui_db.GetChatTitle(r.Context(), database, chatID)
 		if err != nil {
@@ -220,8 +223,8 @@ func homeHandler(database *sql.DB, toolRegistry *tools.Registry, commandRegistry
 			SelectedProviderID:      selectedProviderID,
 			SelectedReasoningEffort: selectedEffort,
 			DefaultReasoningEffort:  renderSettings.reasoningEffort,
-			DefaultModel:            renderSettings.defaultModel,
-			DefaultModelValue:       modelSelectionValue(defaultSelectedProvider, renderSettings.defaultModel),
+			DefaultModel:            defaultModel,
+			DefaultModelValue:       modelSelectionValue(defaultSelectedProvider, defaultModel),
 			DefaultProviderID:       defaultSelectedProvider,
 			Providers:               catalog.Providers,
 			ShowCompletionTime:      renderSettings.showCompletionTime,
@@ -770,12 +773,17 @@ func settingsHandler(database *sql.DB, registry *tools.Registry) http.HandlerFun
 
 			providersSubmitted := r.FormValue("providers_form") == "1" || len(r.Form["provider_name"]) > 0
 			if providersSubmitted {
+				disabledModels, disabledErr := providerDisabledModelsFromForm(r, entries)
+				if disabledErr != nil {
+					render(http.StatusBadRequest, fmt.Sprintf("Provider settings are invalid: %v.", disabledErr))
+					return
+				}
 				drafts, draftErr := providerDraftsFromForm(r, entries)
 				if draftErr != nil {
 					render(http.StatusBadRequest, fmt.Sprintf("Provider settings are invalid: %v.", draftErr))
 					return
 				}
-				if _, saveErr := kritui_db.SaveProviders(r.Context(), database, drafts); saveErr != nil {
+				if _, saveErr := kritui_db.SaveProvidersAndDisabledModels(r.Context(), database, drafts, disabledModels); saveErr != nil {
 					render(http.StatusBadRequest, fmt.Sprintf("Provider settings are invalid: %v.", saveErr))
 					return
 				}
@@ -1291,6 +1299,19 @@ func settingsHandler(database *sql.DB, registry *tools.Registry) http.HandlerFun
 				llmUpdate = &value
 			}
 
+			if providersSubmitted {
+				catalog, catalogErr := buildModelCatalog(r.Context(), database, page.ChatID, page.SelectedProviderID, page.SelectedModel)
+				if catalogErr != nil {
+					log.Printf("build model catalog after provider save: %v", catalogErr)
+				} else {
+					page.SelectedProviderID, page.SelectedModel = resolveDisabledModelSelection(&catalog, page.SelectedProviderID, page.SelectedModel)
+					page.SelectedModelValue = modelSelectionValue(page.SelectedProviderID, page.SelectedModel)
+					if page.TitleGenerationModel != "" {
+						page.TitleGenerationProviderID, page.TitleGenerationModel = resolveDisabledModelSelection(&catalog, page.TitleGenerationProviderID, page.TitleGenerationModel)
+						page.TitleGenerationModelValue = modelSelectionValue(page.TitleGenerationProviderID, page.TitleGenerationModel)
+					}
+				}
+			}
 			for _, choice := range []struct {
 				model      string
 				providerID int64
@@ -2028,7 +2049,12 @@ func renderSettingsPage(w http.ResponseWriter, r *http.Request, status int, data
 		if catalogErr != nil {
 			log.Printf("build model catalog for settings: %v", catalogErr)
 		} else {
-			ensureCatalogOption(&catalog, catalog.Entries, data.TitleGenerationProviderID, defaultID, data.TitleGenerationModel)
+			data.SelectedProviderID, data.SelectedModel = resolveDisabledModelSelection(&catalog, data.SelectedProviderID, data.SelectedModel)
+			ensureCatalogOption(&catalog, catalog.Entries, data.SelectedProviderID, defaultID, data.SelectedModel)
+			if data.TitleGenerationModel != "" {
+				data.TitleGenerationProviderID, data.TitleGenerationModel = resolveDisabledModelSelection(&catalog, data.TitleGenerationProviderID, data.TitleGenerationModel)
+				ensureCatalogOption(&catalog, catalog.Entries, data.TitleGenerationProviderID, defaultID, data.TitleGenerationModel)
+			}
 			data.Providers = catalog.Providers
 			models, names, providers, details, _ := modelCatalogData(catalog, data.SelectedProviderID, data.SelectedModel)
 			data.Models = models
@@ -2057,10 +2083,74 @@ func renderSettingsPage(w http.ResponseWriter, r *http.Request, status int, data
 			log.Printf("render prompt appends: %v", err)
 			return
 		}
+		if err := renderChatModelPickers(r, database, &page, data.ChatID); err != nil {
+			log.Printf("render chat model pickers: %v", err)
+		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_, _ = w.Write(page.Bytes())
+}
+
+func renderChatModelPickers(r *http.Request, database *sql.DB, page *bytes.Buffer, chatIDText string) error {
+	chatID, ok := positiveID(chatIDText)
+	if !ok {
+		return nil
+	}
+	ctx := r.Context()
+	providerID, model, err := kritui_db.GetChatModelSelection(ctx, database, chatID)
+	if err != nil {
+		return err
+	}
+	effort, err := kritui_db.GetChatReasoningEffort(ctx, database, chatID)
+	if err != nil {
+		return err
+	}
+	state, err := kritui_db.GetCompletionState(ctx, database, chatID)
+	if err != nil {
+		return err
+	}
+	if state.Pending {
+		if state.Model != "" {
+			providerID, model = state.ProviderID, state.Model
+		}
+		effort = state.ReasoningEffort
+	}
+	if model == "" {
+		messages, err := kritui_db.DisplayMessages(ctx, database, chatID)
+		if err != nil {
+			return err
+		}
+		for index := len(messages) - 1; index >= 0; index-- {
+			if messages[index].Role == "assistant" && strings.TrimSpace(messages[index].Model) != "" {
+				model = messages[index].Model
+				break
+			}
+		}
+	}
+	if model == "" {
+		model, err = kritui_db.GetDefaultModel(ctx, database, os.Getenv("LLM_MODEL"))
+		if err != nil {
+			return err
+		}
+	}
+	entries, err := loadProviderEntries(ctx, database)
+	if err != nil {
+		return err
+	}
+	defaultID := defaultProviderID(ctx, database, entries)
+	providerID = selectionProviderID(entries, providerID, defaultID)
+	catalog, err := buildModelCatalog(ctx, database, chatIDText, providerID, model)
+	if err != nil {
+		return err
+	}
+	providerID, model = resolveDisabledModelSelection(&catalog, providerID, model)
+	models, names, providers, details, _ := modelCatalogData(catalog, providerID, model)
+	if err := templates.ChatModelPicker(models, names, providers, details, catalog.Fallback, model, modelSelectionValue(providerID, model), true).Render(ctx, page); err != nil {
+		return err
+	}
+	detail := catalog.Details[modelSelectionValue(providerID, model)]
+	return templates.ThinkingPickerOutOfBand("chat", detail, effort).Render(ctx, page)
 }
 
 func toolResultElisionFromForm(r *http.Request) llm.ToolResultElisionConfig {

@@ -3,8 +3,18 @@ package templates
 // ThinkingPicker renders the same control in chat and account settings.
 // Scope is one of chat, default, or title, chosen by the server.
 templ ThinkingPicker(scope string, detail ModelDetail, effort string) {
+	@thinkingPicker(scope, detail, effort, false)
+}
+
+templ ThinkingPickerOutOfBand(scope string, detail ModelDetail, effort string) {
+	@thinkingPicker(scope, detail, effort, true)
+}
+
+templ thinkingPicker(scope string, detail ModelDetail, effort string, outOfBand bool) {
 	{{ effort = SelectedReasoningEffort(detail, effort) }}
-	<details id={ scope + "-thinking" } class={ "thinking-picker", templ.KV("settings-model-picker", scope != "chat"), templ.KV("model-picker", scope == "chat") }>
+	<details id={ scope + "-thinking" } class={ "thinking-picker", templ.KV("settings-model-picker", scope != "chat"), templ.KV("model-picker", scope == "chat") } if outOfBand {
+		hx-swap-oob="outerHTML"
+	}>
 		<summary
 			aria-label={ "Thinking level: " + thinkingLabel(effort) }
 			if len(detail.ReasoningEfforts) == 0 {

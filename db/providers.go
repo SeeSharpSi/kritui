@@ -196,6 +196,14 @@ func GetProviderConfig(ctx context.Context, db *sql.DB, id int64) (ProviderConfi
 // omitted from drafts are deleted, positions follow draft order, and blank or
 // kept API keys preserve the stored secret.
 func SaveProviders(ctx context.Context, db *sql.DB, drafts []ProviderDraft) ([]int64, error) {
+	return SaveProvidersAndDisabledModels(ctx, db, drafts, nil)
+}
+
+// SaveProvidersAndDisabledModels saves the provider list and per-provider
+// disabled model lists in one transaction. Only updates for kept or synthetic
+// providers are applied; removed providers and their visibility rows are
+// deleted.
+func SaveProvidersAndDisabledModels(ctx context.Context, db *sql.DB, drafts []ProviderDraft, disabled map[int64][]string) ([]int64, error) {
 	userID, err := requireUserID(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("save providers: %w", err)
@@ -224,6 +232,10 @@ func SaveProviders(ctx context.Context, db *sql.DB, drafts []ProviderDraft) ([]i
 		}
 		kept[draft.ID] = struct{}{}
 	}
+	disabledModels, err := prepareDisabledProviderModels(disabled, owned, kept)
+	if err != nil {
+		return nil, err
+	}
 
 	for id := range owned {
 		if _, ok := kept[id]; ok {
@@ -234,6 +246,12 @@ func SaveProviders(ctx context.Context, db *sql.DB, drafts []ProviderDraft) ([]i
 			WHERE user_id = ? AND provider_id = ?
 		`, userID, id); err != nil {
 			return nil, fmt.Errorf("delete provider %d model preferences: %w", id, err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM provider_disabled_models
+			WHERE user_id = ? AND provider_id = ?
+		`, userID, id); err != nil {
+			return nil, fmt.Errorf("delete provider %d disabled models: %w", id, err)
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM providers WHERE id = ? AND user_id = ?`, id, userID); err != nil {
 			return nil, fmt.Errorf("delete provider %d: %w", id, err)
@@ -280,6 +298,9 @@ func SaveProviders(ctx context.Context, db *sql.DB, drafts []ProviderDraft) ([]i
 			return nil, err
 		}
 		ids[position] = draft.ID
+	}
+	if err := writeDisabledProviderModels(ctx, tx, userID, disabledModels); err != nil {
+		return nil, err
 	}
 
 	if err := tx.Commit(); err != nil {
